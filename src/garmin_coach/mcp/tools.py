@@ -28,6 +28,7 @@ from .. import body as body_m
 from .. import state as state_m
 from ..app import App
 from ..athlete import load_inputs
+from ..body import BodyLogError
 from ..clock import iso, local_today
 from ..context import builder, render
 from ..fit import store as fit_store
@@ -324,6 +325,42 @@ class CoachService:
                 fh.write(f"{sep}{line}\n")
         log.info("coach note appended (%d chars)", len(note))
         return {"appended": line, "file": "coach-notes.md"}
+
+    # -- weigh-in recording (local file only, never touches Garmin, no freshness) ------------------------------------
+    @_safe
+    def log_weigh_ins(self, entries: list[dict[str, Any]], source: str = "manual") -> dict[str, Any]:
+        """Record weigh-ins from the chat (§7.1 of docs/PLAN-BODY.md). ``date`` and ``weight_kg`` are required in
+        each entry; every column of §2.1 except ``source`` is accepted. All or nothing: a single invalid entry
+        writes nothing and lists every one that failed. The same entry sent again is reported unchanged."""
+        from ..body import add_rows, make_row
+
+        max_entries = self.app.settings.body.max_entries_per_call
+        if len(entries) < 1 or len(entries) > max_entries:
+            raise InputError(f"entries: 1 to {max_entries} weigh-ins per call, got {len(entries)}")
+        rows, errors, today = [], [], local_today(self.app.clock())
+        for i, e in enumerate(entries):
+            e = dict(e)
+            try:
+                rows.append(make_row({"source": source, **e}, today))
+            except BodyLogError as exc:
+                errors.append({"index": i, "field": getattr(exc, "field", str(exc)), "reason": str(exc)})
+        if errors:
+            raise InputError(f"{len(errors)} weigh-in(s) not valid: " +
+                             "; ".join(f"#{e['index']} {e['field']}: {e['reason']}" for e in errors))
+        try:
+            res = add_rows(self.app.paths, rows, self.app.clock(), keep_backups=self.app.settings.body.backups)
+        except ProfileUnavailable as exc:
+            return self._reply(None, error=str(exc))
+        out: dict[str, Any] = {**res.counts(), "last_weigh_in": rows[-1].as_dict() if rows else None,
+                               "file": BODY_LOG_FILE}
+        if res.backup:
+            out["backup"] = res.backup.name
+        if res.written:
+            out["rows"] = [r.row.as_dict() for r in res.results[:20]]
+        for r in res.results:
+            if r.status == "updated" and r.changes:
+                out.setdefault("changes", []).append({"date": r.row.date.isoformat(), **r.changes})
+        return self._reply(None, **out)
 
     # -- coaching state (local file only, never touches Garmin) ----------------------------------------------------
     def _state_view(self, state: state_m.CoachingState | None, problems: list[str]) -> dict[str, Any]:

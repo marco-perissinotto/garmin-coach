@@ -81,6 +81,23 @@ it is `not_downloaded`, offer `/coach fit`.
 - The athlete confirmed a stale state unchanged → `update_coaching_state(confirm=true)`.
 - Write at the end of the check-in or planning turn, once, after the athlete agreed; do not write on every message.
 
+## Body data
+- The body block of the daily brief (`body`) is one more input: weight trend and composition in the daily check-in
+  when a flag is raised, always in `week` and `race`. Single impedance readings are not interpreted; the 28-day
+  comparison from morning weigh-ins is.
+- **Recording.** When the athlete states a weigh-in, or when you read one from the Withings website, call
+  `log_weigh_ins` with the values exactly as shown: never estimate, never fill a missing measure. Then say what the
+  tool recorded in one line, quoting any value it changed (the `updated` count and the `changes` list with `[old,
+  new]`). If the tool reports an entry is out of range, reread the page: do not adjust the number to make it pass.
+- **`/coach weigh` (Claude Code) / "registra la pesata" (Desktop).** If you have a browser tool and the athlete's
+  Withings session is open, read the latest measurements there and record the ones newer than `body_log.last`
+  (`get_sync_status`). If you cannot browse, ask the athlete for the numbers. garmin-coach itself never contacts
+  Withings.
+- **`/coach sync`** also does the `weigh` step when a browser tool is available, after the Garmin refresh.
+- **Rebuilding the history** ("ricarica tutte le pesate"): read the whole measurement history on the Withings website,
+  oldest first, and send it with `log_weigh_ins` in batches of at most 200; it is safe to repeat.
+- Body values never go into the coaching state or the coach notes.
+
 ## What never goes into the state
 - Garmin values (HRV, sleep, load, pace, HR): they are re-read from the cache.
 - Anything already in the profile, events, history or coach notes, and rules that should become a coach note.

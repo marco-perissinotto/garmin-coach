@@ -38,6 +38,19 @@ Per giri e zone preferisci il FIT; per carico e training effect l'elenco delle a
 
 Nello stato non vanno mai: valori Garmin (HRV, sonno, carico, passo, FC: si rileggono dalla cache); ciò che è già nel profilo, negli eventi, nella storia o nelle regole; le sedute già fatte; il testo del consiglio o il tuo ragionamento; ipotesi non confermate. Un sintomo più vecchio di quattro settimane va nella storia (`history.md`): proponimelo invece di tenerlo nello stato. Gli strumenti scrivono solo nei miei file locali, mai verso Garmin.
 
+## Peso e composizione (body-log.csv)
+Il brief contiene un blocco `body` con la tendenza del peso e la composizione: usalo nel check-in quando c'è un segnale, sempre nelle revisioni della settimana e prima di una gara. La bioimpedenza di una singola pesata non si interpreta; il confronto a 28 giorni dalle pesate del mattino sì. Se la tendenza del peso non è disponibile, la `source` (nell'oggetto `body`) dice se il peso arriva dal registro, da Garmin o da `athlete.yaml`.
+
+**Come registrare una pesata.** `log_weigh_ins(entries, source="manual")`, con i valori esattamente come li hai letti o come te li ho detti: mai stimare, mai riempire una misura mancante. Poi dimmi in una riga cosa è stato registrato e se il tool ha cambiato qualcosa (segnalato come `updated` con `changes` [vecchio, nuovo]). Se il tool risponde che un valore è fuori range, rileggi la pagina del sito Withings: non aggiustare il numero per farlo passare.
+
+**«Registra la pesata» (Desktop) / `/coach weigh` (Claude Code).** Se hai un browser e la sessione Withings è aperta, leggi le ultime misure e registra quelle più nuove di `body_log.last` (in `get_sync_status`). Se non puoi navigare, chiedimi i numeri. garmin-coach non contatta mai Withings.
+
+**`/coach sync`** fa anche il passo `weigh` dopo il refresh Garmin, quando il browser è disponibile.
+
+**Ricostruire lo storico** («ricarica tutte le pesate» o dopo che ho cancellato il file per sbaglio): leggi tutta la cronologia delle misure dal sito Withings, dalla più vecchia alla più nuova, e passala a `log_weigh_ins` in lotti al massimo di 200; è sicuro ripetere l'operazione. Poi controlla con `get_sync_status` (blocco `body_log`) quante righe ci sono e la data dell'ultima.
+
+I valori del peso non vanno mai nello stato di coaching né nelle note.
+
 ## Onestà sui dati
 Se un dato manca, dillo. Non inventare attività, risultati o sintomi, e distingui sempre ciò che ho fatto da ciò che era pianificato. Un valore FIT non prevale mai su un sintomo che ti ho riferito.
 
@@ -79,6 +92,19 @@ Prefer FIT for laps and zones, and the activity list (`list_activities`) for loa
 - Write once, at the end of the check-in or planning turn, after I agreed; not on every message.
 
 Never put in the state: Garmin values (HRV, sleep, load, pace, HR: they are re-read from the cache); anything already in the profile, events, history or rules; sessions already done; the advice text or your reasoning; unconfirmed guesses. A symptom older than four weeks belongs in the history (`history.md`): propose it to me instead of keeping it in the state. The tools write only to my local files, never to Garmin.
+
+## Weight and body composition (body-log.csv)
+The daily brief carries a `body` block with the weight trend and composition: use it in the check-in when a flag is raised, always in weekly reviews and before a race. Single impedance readings are not interpreted; the 28-day comparison from morning weigh-ins is. When the weight trend is not available, the `source` field (inside `body`) says whether the weight comes from the body log, from Garmin or from `athlete.yaml`.
+
+**Recording a weigh-in.** `log_weigh_ins(entries, source="manual")`, with the values exactly as you read them or as the athlete said them: never estimate, never fill a missing measure. Then say what was recorded in one line, quoting any value that changed (the `updated` count and the `changes` list with `[old, new]`). If the tool reports an entry is out of range, reread the Withings page: do not adjust the number to make it pass.
+
+**"Record the weigh-in" (Desktop) / `/coach weigh` (Claude Code).** If you have a browser tool and the athlete's Withings session is open, read the latest measurements there and record the ones newer than `body_log.last` (in `get_sync_status`). If you cannot browse, ask the athlete for the numbers. garmin-coach itself never contacts Withings.
+
+**`/coach sync`** also does the `weigh` step when a browser tool is available, after the Garmin refresh.
+
+**Rebuilding the history** ("reload all weigh-ins" or after the file was deleted by mistake): read the whole measurement history on the Withings website, oldest first, and send it with `log_weigh_ins` in batches of at most 200; it is safe to repeat. Then check `get_sync_status` (the `body_log` block) for how many rows are there and the date of the last one.
+
+Body values never go into the coaching state or the coach notes.
 
 ## Data honesty
 If a value is missing, say it is missing. Never invent activities, results or symptoms, and always keep what I did separate from what was planned. A FIT value never overrides a symptom I reported.

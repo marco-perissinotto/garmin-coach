@@ -409,7 +409,7 @@ EXPECTED_TOOLS = {
     "get_daily_brief", "get_athlete_profile", "get_events", "get_context_pack", "get_range_summary",
     "get_training_load", "list_activities", "get_activity", "get_sleep", "get_hrv", "get_body_battery",
     "get_heart_rate", "get_weight", "get_hr_zones", "append_coach_note", "get_sync_status", "refresh", "cancel_job",
-    "get_coaching_state", "update_coaching_state", "open_dashboard",
+    "get_coaching_state", "update_coaching_state", "open_dashboard", "log_weigh_ins",
 }
 
 
@@ -511,6 +511,53 @@ def test_mcp_entry_point_writes_nothing_to_stdout_before_protocol(tmp_path: Path
     p = subprocess.run([sys.executable, "-m", "garmin_coach", "mcp"], input="", capture_output=True, text=True,
                        env=env, timeout=60)
     assert p.stdout.strip() == ""
+
+
+# -- weigh-in recording (local file only) -----------------------------------------------------------------------
+def test_log_weigh_ins_adds_and_reports_unchanged(svc: CoachService, clock: FakeClock) -> None:
+    t = clock().astimezone().strftime("%Y-%m-%d")
+    r = svc.log_weigh_ins([{"date": t, "weight_kg": 70.4, "fat_pct": 15.5}], source="manual")
+    assert "error" not in r and r["added"] == 1 and r["last_weigh_in"]["weight_kg"] == 70.4
+    assert r["file"] == "body-log.csv" and r["rows"]
+    r = svc.log_weigh_ins([{"date": t, "weight_kg": 70.4, "fat_pct": 15.5}], source="manual")
+    assert r["added"] == 0 and r["unchanged"] == 1 and "rows" not in r
+
+
+@pytest.mark.parametrize(("entry", "match"), [
+    ({"weight_kg": 999}, "outside the accepted range"),
+    ({}, "weight_kg: is required"),
+])
+def test_log_weigh_ins_one_invalid_writes_nothing(svc: CoachService, entry: dict[str, Any], match: str,
+                                                   clock: FakeClock) -> None:
+    entry = dict(entry)
+    if "date" not in entry:
+        entry["date"] = clock().astimezone().strftime("%Y-%m-%d")
+    r = svc.log_weigh_ins([entry])
+    assert "error" in r and match in r["error"] and "1 weigh-in(s) not valid" in r["error"]
+
+
+def test_log_weigh_ins_writes_only_when_every_entry_is_valid(svc: CoachService, clock: FakeClock) -> None:
+    r = svc.log_weigh_ins([{"date": "2026-01-01", "weight_kg": 5.0}, {"weight_kg": 70.0}])
+    assert "error" in r and "2 weigh-in(s) not valid" in r["error"] and "#0 weight_kg" in r["error"] and "#1 date" in r["error"]
+    from garmin_coach.body import load_body_log
+    assert load_body_log(svc.app.paths).rows == []  # nothing written
+
+
+def test_log_weigh_ins_more_than_the_max_is_refused(svc: CoachService) -> None:
+    r = svc.log_weigh_ins([{"date": "2026-12-08", "weight_kg": 70.0}] * 201)
+    assert "error" in r and "1 to 200" in r["error"]
+
+
+def test_log_weigh_ins_reports_a_merge(svc: CoachService, clock: FakeClock) -> None:
+    t = clock().astimezone().strftime("%Y-%m-%d")
+    svc.log_weigh_ins([{"date": t, "weight_kg": 70.4}])
+    r = svc.log_weigh_ins([{"date": t, "weight_kg": 70.4, "fat_pct": 15.5}])
+    assert r["updated"] == 1 and (r["changes"] or [])[0].get("fat_pct") == [None, 15.5]
+
+
+def test_log_weigh_ins_refuses_future_dates(svc: CoachService, clock: FakeClock) -> None:
+    r = svc.log_weigh_ins([{"date": "2099-01-01", "weight_kg": 70.0}])
+    assert "error" in r and "future" in r["error"]
 
 
 # -- coaching state (local file only) ----------------------------------------------------------------------------

@@ -97,10 +97,12 @@ Cosa trova Claude nel server:
 - **Strumenti:** `get_daily_brief`, `get_athlete_profile`, `get_events`, `get_context_pack`, `get_range_summary`,
   `get_training_load`, `list_activities`, `get_activity`, `get_sleep`, `get_hrv`, `get_body_battery`,
   `get_heart_rate`, `get_weight`, `get_hr_zones`, `get_sync_status`, `refresh` ("ho appena sincronizzato
-  l'orologio"), `cancel_job`, `append_coach_note`, che aggiunge una regola concordata a `coach-notes.md`, e
+  l'orologio"), `cancel_job`, `append_coach_note`, che aggiunge una regola concordata a `coach-notes.md`,
+  `log_weigh_ins`, che registra le pesate lette dalla bilancia o dettate dall'atleta, e
   `get_coaching_state` / `update_coaching_state`, che leggono e aggiornano per sezioni `coaching-state.yaml`.
-  `append_coach_note` e `update_coaching_state` sono gli unici che scrivono, e solo nei tuoi file locali: nessuno
-  scrive verso Garmin. Ogni risposta con dati Garmin contiene un oggetto `freshness` con l'età dei dati.
+  `append_coach_note`, `log_weigh_ins` e `update_coaching_state` sono gli unici che scrivono, e solo nei tuoi file
+  locali: nessuno scrive verso Garmin. Ogni risposta con dati Garmin contiene un oggetto `freshness` con l'età dei
+  dati.
 - **Prompt:** `daily_checkin`, `weekly_review`, `plan_week`, `race_readiness`, `explain_metric`. Ognuno include già i
   pack che servono.
 - **Risorse:** i pack (`garmin-coach://context/daily-brief`, `last-7d`, `last-28d`, `athlete`, `events`), la storia,

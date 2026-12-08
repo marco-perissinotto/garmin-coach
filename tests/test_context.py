@@ -117,7 +117,7 @@ def test_daily_brief_full_data(full, paths: Paths, settings: Settings, clock: Fa
     assert "Lunghi nel weekend" in texts["athlete"]
     assert "get_daily_brief" in texts["coach-instructions"] and "Test Athlete" not in texts["coach-instructions"]
     # the full rules for clients without the /coach skill (Claude Desktop, a Project), D-090
-    assert fmt.approx_tokens(texts["coach-instructions"]) <= 1800
+    assert fmt.approx_tokens(texts["coach-instructions"]) <= 2400  # grew with the body data section
     # files written
     for n in render.PACKS:
         assert (paths.context_dir / f"{n}.md").exists()
@@ -296,6 +296,8 @@ def test_week_table_covers_four_weeks(full, paths: Paths, settings: Settings, cl
 SKILL = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "coach" / "SKILL.md"
 # fields and values of the tool replies that the rules must name, beside every tool the skill names
 RULE_TOKENS = ("freshness", "history_loaded", "key_warning", "coaching_state", "plan_expired", "problems",
+                "body", "source", "entries", "body-log.csv", "log_weigh_ins",
+                "body_log", "body-log", "updated", "changes",
                "coach_notes_md", "symptoms", "plan", "decisions", "confirm=true", "since", "include_laps",
                "include_series", "zones", "intervals", "laps", "dynamics", "decoupling_pct",
                "first_to_last_speed_pct", "first_to_last_hr", "fit_status", "no_file", "parse_error", "disabled",

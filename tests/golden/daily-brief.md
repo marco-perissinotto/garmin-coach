@@ -28,6 +28,10 @@
 - Body Battery: al risveglio 85, massimo 88, minimo finora 21.
 - Stress ieri: media 27, alto 30', medio 1h00'; passi 14210.
 
+## Peso e composizione (Garmin)
+Ultima pesata 26/10 HH:MM (2 giorni fa): 72.4 kg, grasso 14.2%, muscoli 34.5 kg, acqua 60.1%.
+Tendenza 72.4 kg · 3.38 W/kg.
+
 ## Attività
 **Oggi:** nessuna attività registrata.
 

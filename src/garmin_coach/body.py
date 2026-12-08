@@ -3,7 +3,8 @@
 One row per weigh-in, shared between machines with the rest of the profile (D-085). It is filled by the coach
 (``log_weigh_ins``), the CLI (``garmin-coach body add``) or an import (a copy of the log, Withings' weight export,
 the weigh-ins already in the Garmin cache); garmin-coach never contacts Withings. Pure module: no MCP imports, no
-network (``from_garmin`` reads the local cache through the connection it is given).
+network (``from_garmin`` and ``weigh_ins``, the accessor every consumer reads weight through, read the local cache
+through the connection they are given).
 
 Loading never raises: a missing file is an empty log with no problem; a row that cannot be read is skipped,
 reported, and written back on the next save under the same columns, so a save never deletes what a human typed.
@@ -25,10 +26,13 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .secrets import redact
 from .settings import BODY_LOG_FILE, Paths
+
+if TYPE_CHECKING:
+    from .athlete import Inputs
 
 COLUMNS = ("date", "time", "weight_kg", "fat_pct", "fat_mass_kg", "muscle_mass_kg", "bone_mass_kg", "water_pct",
            "bmi", "visceral_fat", "bmr_kcal", "heart_rate_bpm", "source", "note")
@@ -706,20 +710,15 @@ def read_import(path: Path, today: dt.date | None = None) -> ImportFile:
     return _withings_rows(records, start, cols, today)
 
 
-def from_garmin(conn: sqlite3.Connection, log: BodyLog, today: dt.date | None = None, *,
-                tz: dt.tzinfo | None = None) -> ImportFile:
-    """The weigh-ins of the cache's ``weight`` table (what Garmin returned) for the days that have no row in
-    ``log``. Grams become kilograms; Garmin's GMT timestamp becomes local time (``tz``, default this machine's),
-    and is left out when it falls on another day than Garmin's own date (the weigh-in keeps its day, not a wrong
-    time). Write the rows with ``add_rows(..., only_missing_days=True)``."""
-    have = {r.date for r in log.rows}
-    out = ImportFile("garmin", [])
+def _garmin_readings(conn: sqlite3.Connection, today: dt.date | None, tz: dt.tzinfo | None,
+                     ) -> Iterator[tuple[int, dt.date, BodyRow | BodyError]]:
+    """Every weigh-in of the cache's ``weight`` table, oldest first: (position, day, row or the reason it is not
+    valid). Grams become kilograms; Garmin's GMT timestamp becomes local time (``tz``, default this machine's), left
+    out when it falls on another day than Garmin's own date (the weigh-in keeps its day, not a wrong time)."""
     for n, r in enumerate(conn.execute("SELECT * FROM weight WHERE date IS NOT NULL ORDER BY ts_gmt"), start=1):
         try:
             day = dt.date.fromisoformat(r["date"])
         except ValueError:
-            continue
-        if day in have:
             continue
         time = None
         try:
@@ -729,12 +728,55 @@ def from_garmin(conn: sqlite3.Connection, log: BodyLog, today: dt.date | None = 
         except (TypeError, ValueError):
             pass
         try:
-            out.rows.append(make_row({
+            yield n, day, make_row({
                 "date": day, "time": time, "weight_kg": None if r["weight_g"] is None else r["weight_g"] / 1000,
                 "bmi": r["bmi"], "fat_pct": r["body_fat_pct"],
                 "muscle_mass_kg": None if r["muscle_mass_g"] is None else r["muscle_mass_g"] / 1000,
                 "water_pct": r["body_water_pct"], "source": "garmin",
-            }, today))
+            }, today)
         except BodyError as exc:
-            out.invalid.append(f"pesata Garmin {n} del {day.isoformat()} non valida ({exc.field}: {exc.reason})")
+            yield n, day, exc
+
+
+def from_garmin(conn: sqlite3.Connection, log: BodyLog, today: dt.date | None = None, *,
+                tz: dt.tzinfo | None = None) -> ImportFile:
+    """The weigh-ins of the cache's ``weight`` table (what Garmin returned) for the days that have no row in
+    ``log``. Write the rows with ``add_rows(..., only_missing_days=True)``."""
+    have = {r.date for r in log.rows}
+    out = ImportFile("garmin", [])
+    for n, day, res in _garmin_readings(conn, today, tz):
+        if day in have:
+            continue
+        if isinstance(res, BodyError):
+            out.invalid.append(f"pesata Garmin {n} del {day.isoformat()} non valida ({res.field}: {res.reason})")
+        else:
+            out.rows.append(res)
     return out
+
+
+# -- the single accessor (§6) -------------------------------------------------------------------------------------
+SOURCE_LOG, SOURCE_GARMIN, SOURCE_ATHLETE = "body-log", "garmin", "athlete.yaml"
+
+
+def weigh_ins(conn: sqlite3.Connection, inputs: Inputs, start: dt.date | None = None, end: dt.date | None = None,
+              ) -> tuple[list[BodyRow], str | None, list[str]]:
+    """The weigh-ins every consumer reads, one source at a time (§1.2.5): the body log when it has at least one
+    valid row or any problem (an unreadable file, rows that could not be parsed), else Garmin's weigh-ins in the
+    cache, else the weight of ``athlete.yaml`` (one row, given whatever the range; its day is ``weight_date``, else
+    ``end``), else nothing. Rows oldest first; Garmin readings that break the ranges of §2.1 are left out. Reads the
+    local cache only: never a Garmin call. The third element is the body log's problems, even when every row is
+    invalid and the source is Garmin (so the caller can report them)."""
+
+    def wanted(d: dt.date) -> bool:
+        return (start is None or d >= start) and (end is None or d <= end)
+
+    if inputs.body.rows or inputs.body.problems:
+        return [r for r in inputs.body.rows if wanted(r.date)], SOURCE_LOG, inputs.body.problems
+    garmin = [res for _, _, res in _garmin_readings(conn, None, None) if isinstance(res, BodyRow)]
+    if garmin:
+        return sorted((r for r in garmin if wanted(r.date)), key=lambda r: r.key), SOURCE_GARMIN, []
+    a = inputs.athlete
+    if a.weight_kg:
+        day = a.weight_date or end or dt.date.today()
+        return [BodyRow(date=day, weight_kg=float(a.weight_kg), source="manual")], SOURCE_ATHLETE, []
+    return [], None, []

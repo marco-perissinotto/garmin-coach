@@ -437,7 +437,8 @@ def test_server_registers_everything_and_answers(warmed) -> None:  # type: ignor
             assert uris == {f"garmin-coach://context/{n}" for n in ("daily-brief", "last-7d", "last-28d", "athlete",
                                                                      "events")} | {
                 "garmin-coach://knowledge/history", "garmin-coach://knowledge/coach-notes",
-                "garmin-coach://knowledge/coaching-state", "garmin-coach://status"}
+                "garmin-coach://knowledge/coaching-state", "garmin-coach://knowledge/body-log",
+                "garmin-coach://status"}
             text = (await client.read_resource("garmin-coach://context/daily-brief")).contents[0].text  # type: ignore[union-attr]
             assert text.startswith("# Brief del giorno")
             assert body["coaching_state"]["state"] is None

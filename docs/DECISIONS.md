@@ -233,6 +233,8 @@ bare confirmation).
 the file is unreadable), rendered right after "Segnali" (reported symptoms outrank HRV and sleep); it is `None` only
 in past-date packs, which omit the section and the `get_daily_brief` key. `daily_token_budget` default
 2 500 → 3 500 because a full state is ≈ 1 000 tokens (tested with a state near the 4 000-character cap).
+Extended 2026-12-08 (Phase 7.2): 3 500 → 3 700 for the body block of the brief (capped at ~150 tokens), tested
+with a full state **and** a body block with every measure.
 `get_coaching_state` exists for explicit re-reads; `get_athlete_profile` is unchanged.
 
 **D-063 Stale = older than `context.state_stale_days` (7).** Flagged in the brief and in the tool answer, confirmed
@@ -443,3 +445,43 @@ findings to the coach, and the page's «Chiedi al coach» buttons copy a finding
 compares the current season with past editions of the same race at the same number of days out, the comparison the
 owner cannot get from Garmin Connect. Rebuilt after every sync only once the owner created it (`auto_update`), so a
 sync never writes a file nobody asked for. Not in the shared profile folder: it holds health data, like the database.
+
+## Phase 7: body log (2026-12-08, docs/PLAN-BODY.md)
+
+**D-094 Body data lives in a profile file, not in Withings, Garmin or the cache.** The owner weighs on a Withings Body
+Fit. Withings' free API is closed to accounts created after 2026-10-12 (the owner's dates from 2026-12-07) unless
+they pay for Withings+, so the sibling project `withings-coach` is suspended. Garmin cannot be the store: the
+Personal API is read-only, and writing weigh-ins by program needs the unofficial account login (rejected: hard rules
+2 and 4). The SQLite cache cannot be the store either: it is per machine and rebuilt from Garmin's raw payloads.
+Chosen: `body-log.csv` in the profile folder (`PROFILE_FILES`), shared between the two machines like the other
+personal files. garmin-coach never contacts Withings: the owner's assistant reads the Withings website with its own
+browser tool in the chat, or the owner imports Withings' free data export (`body import weight.csv`); misread values
+are bounded by the ranges, the outlier guard (D-098), the old → new report of every overwrite and hand correction.
+
+**D-095 CSV with keyed rows, merge by union, tolerant reading.** Not YAML (a spreadsheet cannot open it) nor FIT files
+(not editable). A row is keyed by date and time; a second copy of the file (a sync conflict, a backup, an import)
+merges by union, so nothing is lost. The owner may edit the file in a spreadsheet: `;` and decimal commas, DD/MM/YYYY,
+shuffled or unknown columns are read; a row that cannot be read is reported and written back unchanged; a file
+whose header cannot be used is never overwritten. Two readings within 0.05 kg on the same day are one weigh-in when
+one has no time, or when their times are within 2 minutes **and they come from different sources** (the same
+reading from the chat and from the export); two timed readings of one source stay two (stepping on the scale twice
+in a row, seen in the owner's export). Every version written is also copied to `<app data>/backups/` (20 kept), so
+the newest backup always equals the log and a deleted log can be restored.
+
+**D-096 No table, no migration; outside the metrics fingerprint.** Ten years of weigh-ins are under 4 000 rows, so the
+file is parsed on demand (`load_inputs`, once per pack) like `athlete.yaml`: there is no second copy to keep in step.
+The `weight` table keeps holding only what Garmin returns. `metrics_daily` does not depend on the log, so the log is
+not in `builder.METRICS_INPUTS` (D-065 extended): writing it never forces a metrics recompute, and the packs, built
+on demand, always read the current file.
+
+**D-097 One source at a time for weight.** `body.weigh_ins` is the only accessor: the log when it has a valid row
+(whatever the requested range), else Garmin's weigh-ins, else the weight of `athlete.yaml`. No merging across
+sources: a Garmin weigh-in next to the log's would make two rows of one weigh-in, or a trend that jumps between two
+scales. With the log as source `get_weight` skips the freshness gate: no Garmin call for a local file.
+
+**D-098 The outlier reference counts excluded days and only the last 14 days.** PLAN-BODY §5 compared each weight with
+the median of the previous 7 *accepted* days. Written that way, a real change of more than 3 % (back from a holiday,
+a cut for a race) would be excluded for good, since the reference would never move. The reference is the median of
+the previous 7 representative weights of the last 14 days, excluded ones included: one wrong reading cannot move a
+median of 7, and a lasting change is accepted again from the 5th weigh-in. With fewer than 3 weights in the
+reference there is no guard, so a weigh-in after a long gap is always accepted.

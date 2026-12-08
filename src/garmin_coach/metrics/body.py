@@ -1,0 +1,253 @@
+"""Weight and body-composition metrics (docs/PLAN-BODY.md §5, formulas in docs/METRICS.md). Heuristics, not medical
+measures. Pure functions over the rows of one source (the body log, else Garmin's weigh-ins): no I/O."""
+
+from __future__ import annotations
+
+import math
+import statistics
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any
+
+from ..body import BodyRow
+
+MORNING_WINDOW = ("03:00", "12:00")  # settings.body.morning_window overrides it
+OUTLIER_PCT = 3.0  # settings.body.outlier_pct overrides it
+OUTLIER_REF_N = 7  # the reference is the median of the previous 7 representative weights ...
+OUTLIER_REF_DAYS = 14  # ... of the last 14 days, ...
+OUTLIER_MIN_REF = 3  # ... and there is no guard with fewer than 3 of them
+TREND_TAU_DAYS = 7.0
+MEAN7_MIN, MEAN28_MIN = 3, 8  # accepted values needed for the 7- and 28-day means
+SLOPE_DAYS, SLOPE_MIN_N, SLOPE_MIN_SPAN_DAYS = 28, 8, 14
+COMP_DAYS, COMP_MIN_N = 28, 8  # composition: two 28-day windows, at least 8 morning values in each
+SHARE_MIN_CHANGE_KG = 1.0  # the 28-day weight mean must move this much before the change is split into fat / lean
+OLD_WEIGH_IN_DAYS = 10
+FAST_LOSS_PCT_WEEK = -0.75
+FAST_LOSS_STRONG_PCT_WEEK = -1.0
+GAIN_PCT_WEEK = 0.5
+FLUID_SWING_PCT = 1.5
+LEAN_SHARE_FLAG = 0.40
+EXCLUDED_DAYS = 14
+COMPOSITION = ("fat_pct", "fat_mass_kg", "fat_free_mass_kg", "muscle_mass_kg", "water_pct")
+
+
+@dataclass(frozen=True)
+class DayWeight:
+    """The representative weigh-in of one day."""
+
+    date: date
+    row: BodyRow
+    morning: bool
+
+    @property
+    def kg(self) -> float:
+        return self.row.weight_kg
+
+
+def _minutes(hhmm: str) -> int:
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+def representative(rows: Iterable[BodyRow], window: Sequence[str] = MORNING_WINDOW) -> list[DayWeight]:
+    """One weigh-in per day, oldest first: the earliest inside the morning window (``morning``), else the earliest
+    with a time, else the one without a time."""
+    lo, hi = _minutes(window[0]), _minutes(window[1])
+    by_day: dict[date, list[BodyRow]] = defaultdict(list)
+    for r in rows:
+        by_day[r.date].append(r)
+    out = []
+    for d in sorted(by_day):
+        timed = sorted((r for r in by_day[d] if r.time), key=lambda r: _minutes(r.time or "0:0"))
+        morning = [r for r in timed if lo <= _minutes(r.time or "0:0") <= hi]
+        if morning:
+            out.append(DayWeight(d, morning[0], True))
+        else:
+            out.append(DayWeight(d, timed[0] if timed else by_day[d][0], False))
+    return out
+
+
+def screen(days: Sequence[DayWeight], outlier_pct: float = OUTLIER_PCT) -> tuple[list[DayWeight], list[DayWeight]]:
+    """(accepted, excluded). A day is excluded when its weight is more than ``outlier_pct`` away from the median of
+    the previous 7 representative weights of the last 14 days (at least 3 of them, else no guard). The reference
+    includes excluded days: one wrong reading cannot move a median of 7, and a real change (a holiday, a cut) is
+    accepted again after a few weigh-ins instead of being excluded for good (D-098)."""
+    accepted: list[DayWeight] = []
+    excluded: list[DayWeight] = []
+    for i, d in enumerate(days):
+        ref = [x.kg for x in days[max(0, i - OUTLIER_REF_N):i] if (d.date - x.date).days <= OUTLIER_REF_DAYS]
+        if len(ref) >= OUTLIER_MIN_REF:
+            med = statistics.median(ref)
+            if abs(d.kg - med) / med * 100 > outlier_pct + 1e-9:
+                excluded.append(d)
+                continue
+        accepted.append(d)
+    return accepted, excluded
+
+
+def trend(days: Sequence[DayWeight], tau: float = TREND_TAU_DAYS) -> float | None:
+    """Gap-aware exponential smoothing: trend += (w − trend) × (1 − e^(−Δdays/τ)), started at the first weight."""
+    t: float | None = None
+    prev: date | None = None
+    for d in days:
+        if t is None or prev is None:
+            t = d.kg
+        else:
+            t += (d.kg - t) * (1 - math.exp(-(d.date - prev).days / tau))
+        prev = d.date
+    return None if t is None else round(t, 2)
+
+
+def _window(days: Sequence[DayWeight], end: date, n_days: int, offset: int = 0) -> list[DayWeight]:
+    """The days in (end − offset − n_days, end − offset]."""
+    hi = end - timedelta(days=offset)
+    lo = hi - timedelta(days=n_days)
+    return [d for d in days if lo < d.date <= hi]
+
+
+def _mean(values: Sequence[float], min_n: int, nd: int = 2) -> float | None:
+    return round(statistics.fmean(values), nd) if len(values) >= min_n else None
+
+
+def slope(days: Sequence[DayWeight], end: date) -> tuple[float, float] | None:
+    """Least-squares line over the accepted weights of the last 28 days (at least 8 values over at least 14 days):
+    (kg per week, % of body weight per week)."""
+    sel = _window(days, end, SLOPE_DAYS)
+    if len(sel) < SLOPE_MIN_N or (sel[-1].date - sel[0].date).days < SLOPE_MIN_SPAN_DAYS:
+        return None
+    xs = [(d.date - sel[0].date).days for d in sel]
+    ys = [d.kg for d in sel]
+    mx, my = statistics.fmean(xs), statistics.fmean(ys)
+    b = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=True)) / sum((x - mx) ** 2 for x in xs)
+    return round(b * 7, 2), round(b * 7 / my * 100, 2)
+
+
+def _measure(row: BodyRow, name: str) -> float | None:
+    if name == "fat_pct":
+        return row.fat_ratio
+    if name == "fat_mass_kg":
+        return row.fat_mass
+    if name == "fat_free_mass_kg":
+        return row.fat_free_mass_kg
+    v = getattr(row, name)
+    return None if v is None else float(v)
+
+
+def composition(days: Sequence[DayWeight], end: date) -> dict[str, dict[str, float]]:
+    """28-day means of each composition measure from morning weigh-ins only, against the previous 28 days; a
+    measure with fewer than 8 values in either window is left out."""
+    out: dict[str, dict[str, float]] = {}
+    recent = [d for d in _window(days, end, COMP_DAYS) if d.morning]
+    previous = [d for d in _window(days, end, COMP_DAYS, COMP_DAYS) if d.morning]
+    for name in COMPOSITION:
+        nd = 1 if name.endswith("_pct") else 2
+        a = _mean([v for d in recent if (v := _measure(d.row, name)) is not None], COMP_MIN_N, nd)
+        b = _mean([v for d in previous if (v := _measure(d.row, name)) is not None], COMP_MIN_N, nd)
+        if a is not None and b is not None:
+            out[name] = {"recent": a, "previous": b}
+    return out
+
+
+def _weeks(days: Sequence[DayWeight], end: date, n: int = 4) -> list[dict[str, Any]]:
+    """Weekly means of the last ``n`` calendar weeks (Monday first, the current one in progress), newest first."""
+    monday = end - timedelta(days=end.weekday())
+    out = []
+    for w in range(n):
+        start = monday - timedelta(weeks=w)
+        sel = [d for d in days if start <= d.date <= min(start + timedelta(days=6), end)]
+        morning = [d for d in sel if d.morning]
+        fat = [v for d in morning if (v := d.row.fat_ratio) is not None]
+        muscle = [d.row.muscle_mass_kg for d in morning if d.row.muscle_mass_kg is not None]
+        out.append({"start": start.isoformat(), "n": len(sel), "weight_kg": _mean([d.kg for d in sel], 1, 1),
+                    "fat_pct": _mean(fat, 1, 1), "muscle_mass_kg": _mean(muscle, 1, 1)})
+    return out
+
+
+def summarize(rows: Sequence[BodyRow], as_of: date, *, ftp: float | None = None,
+              morning_window: Sequence[str] = MORNING_WINDOW, outlier_pct: float = OUTLIER_PCT,
+              include_flags: bool = False) -> dict[str, Any] | None:
+    """Everything the packs and ``get_weight`` show, as of ``as_of`` (rows after it are ignored: past-date briefs).
+    None when there is no row up to that day. JSON-able; ``flags`` (Italian sentences) only when ``include_flags``,
+    so the builder (which adds them to the brief's flags) gets them and a programmatic consumer does not."""
+    rows = [r for r in rows if r.date <= as_of]
+    if not rows:
+        return None
+    days = representative(rows, morning_window)
+    accepted, excluded = screen(days, outlier_pct)
+    last = accepted[-1] if accepted else max(rows, key=lambda r: r.key)
+    out: dict[str, Any] = {"weigh_ins": len(rows), "last": last.row.as_dict(),
+                           "days_since_last": (as_of - last.date).days}
+    t = trend(accepted)
+    if t is not None:
+        out["trend_kg"] = t
+        out["trend_date"] = accepted[-1].date.isoformat()
+    m7 = _mean([d.kg for d in _window(accepted, as_of, 7)], MEAN7_MIN)
+    m28 = _mean([d.kg for d in _window(accepted, as_of, 28)], MEAN28_MIN)
+    prev28 = _mean([d.kg for d in _window(accepted, as_of, 28, 28)], MEAN28_MIN)
+    out.update({k: v for k, v in (("mean7_kg", m7), ("mean28_kg", m28)) if v is not None})
+    sl = slope(accepted, as_of)
+    if sl is not None:
+        out["slope_kg_week"], out["slope_pct_week"] = sl
+    comp = composition(accepted, as_of)
+    if comp:
+        out["composition"] = comp
+    if m28 is not None and prev28 is not None and abs(m28 - prev28) >= SHARE_MIN_CHANGE_KG \
+            and "fat_mass_kg" in comp and "fat_free_mass_kg" in comp:
+        dfm = comp["fat_mass_kg"]["recent"] - comp["fat_mass_kg"]["previous"]
+        dffm = comp["fat_free_mass_kg"]["recent"] - comp["fat_free_mass_kg"]["previous"]
+        if abs(dfm + dffm) > 1e-9:
+            out["change"] = {"weight_kg": round(m28 - prev28, 2), "fat_share": round(dfm / (dfm + dffm), 2),
+                             "lean_share": round(dffm / (dfm + dffm), 2)}
+    if ftp and t:
+        out["w_per_kg"] = round(ftp / t, 2)
+    recent_excluded = [d for d in excluded if (as_of - d.date).days < EXCLUDED_DAYS]
+    if recent_excluded:
+        out["excluded"] = [{"date": d.date.isoformat(), "weight_kg": d.kg} for d in recent_excluded]
+    out["weeks"] = _weeks(accepted, as_of)
+    if include_flags:
+        out["flags"] = flags(out, accepted, as_of, outlier_pct)
+    return out
+
+
+def flags(s: dict[str, Any], accepted: Sequence[DayWeight], as_of: date,
+          outlier_pct: float = OUTLIER_PCT) -> list[str]:
+    """The flags of §5 (Italian, for the brief). The age of the last weigh-in is added by the caller, which knows
+    whether the source is a log the owner keeps."""
+    f: list[str] = []
+    pct = s.get("slope_pct_week")
+    if pct is not None:
+        kg = s["slope_kg_week"]
+        if pct <= FAST_LOSS_STRONG_PCT_WEEK:
+            f.append(f"Peso in calo rapido ({kg:+.2f} kg/settimana, {pct:+.1f}%): rischio di energia insufficiente "
+                     "per l'allenamento, verificare l'alimentazione")
+        elif pct <= FAST_LOSS_PCT_WEEK:
+            f.append(f"Peso in calo veloce ({kg:+.2f} kg/settimana, {pct:+.1f}%): attenzione al recupero")
+        elif pct >= GAIN_PCT_WEEK:
+            f.append(f"Peso in aumento ({kg:+.2f} kg/settimana, {pct:+.1f}%)")
+    if len(accepted) >= 2:
+        a, b = accepted[-1], accepted[-2]
+        # Two morning weigh-ins only: from an afternoon to the next morning a kilo less is ordinary (seen in the
+        # owner's first weigh-ins), not a signal.
+        if (as_of - a.date).days <= 1 and (a.date - b.date).days == 1 and a.morning and b.morning:
+            swing = (a.kg - b.kg) / b.kg * 100
+            if abs(swing) >= FLUID_SWING_PCT:
+                f.append(f"Peso {a.kg - b.kg:+.1f} kg ({swing:+.1f}%) rispetto al giorno prima: probabile "
+                         "variazione di liquidi (sudorazione, carboidrati, sale), non di massa")
+    ch = s.get("change")
+    if ch and ch["weight_kg"] <= -SHARE_MIN_CHANGE_KG and ch["lean_share"] >= LEAN_SHARE_FLAG:
+        f.append(f"Calo di peso di {-ch['weight_kg']:.1f} kg in 28 giorni, {ch['lean_share'] * 100:.0f}% massa magra "
+                 "secondo la bilancia (da confermare: la bioimpedenza risente dell'idratazione)")
+    if s.get("excluded"):
+        n = len(s["excluded"])
+        f.append(f"{n} pesat{'a esclusa' if n == 1 else 'e escluse'} dalle medie negli ultimi {EXCLUDED_DAYS} giorni "
+                 f"(oltre il {outlier_pct:g}% dalla mediana recente: un'altra persona sulla bilancia o una lettura "
+                 "sbagliata?)")
+    return f
+
+
+def old_weigh_in_flag(days_since_last: int) -> str | None:
+    if days_since_last > OLD_WEIGH_IN_DAYS:
+        return f"Ultima pesata {days_since_last} giorni fa: le tendenze del peso non sono aggiornate"
+    return None

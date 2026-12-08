@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -206,11 +207,12 @@ def test_flags(full, paths: Paths, settings: Settings, clock: FakeClock) -> None
 
 
 def test_golden_daily_brief(full, paths: Paths, settings: Settings, clock: FakeClock) -> None:  # type: ignore[no-untyped-def]
-    """Snapshot of the daily brief from the fixture DB with a coaching state (the 'Generato' line depends on the
-    local time zone)."""
+    """Snapshot of the daily brief from the fixture DB with a coaching state (the 'Generato' line and the local time
+    of Garmin's weigh-in depend on the local time zone)."""
     write_state(paths)
     _, texts = render.build_and_render(full, paths, settings, clock=clock, write=False, names=("daily-brief",))
-    body = "\n".join(line for line in texts["daily-brief"].splitlines() if not line.startswith("_Generato"))
+    body = "\n".join(re.sub(r"^(Ultima pesata \d\d/\d\d) \d\d:\d\d", r"\1 HH:MM", line)
+                     for line in texts["daily-brief"].splitlines() if not line.startswith("_Generato"))
     golden = GOLDEN / "daily-brief.md"
     if os.environ.get("UPDATE_GOLDEN") == "1" or not golden.exists():
         golden.parent.mkdir(exist_ok=True)

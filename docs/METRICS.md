@@ -99,3 +99,46 @@ Other indicators:
 Days to each future event and a phase by weeks out: **base** ≥ 12 weeks, **build** 4–12, **peak** 2–4,
 **taper** < 2, **race week** ≤ 7 days, **race day** 0. Each phase comes with a one-line generic focus; the coach adapts
 it to the athlete's rules and constraints.
+
+## Weight and body composition (`metrics/body.py`, docs/PLAN-BODY.md §5)
+
+Heuristics over the weigh-ins of **one source**: the body log (`body-log.csv`) when it has a valid row, else Garmin's
+weigh-ins in the cache, else the weight written in `athlete.yaml` (a single value: no trend). Sources are never
+mixed. Everything is computed "as of" the day of the pack, from the rows up to it, so a past-date brief shows the
+numbers of that day. Thresholds are named constants in `metrics/body.py`.
+
+- **Representative weigh-in of a day:** the earliest one with a time inside `body.morning_window` (default
+  03:00–12:00, "morning"); else the earliest with a time; else the one without a time. Only representative weights
+  enter the metrics below; the other readings of the day stay in the log and in `get_weight`.
+- **Outlier guard:** a representative weight more than `body.outlier_pct` (3 %) away from the median of the previous
+  7 representative weights *of the last 14 days* is excluded from every metric and reported (somebody else on the
+  scale, a misread value). With fewer than 3 such weights there is no guard. The reference counts excluded days too
+  (D-098): a single wrong reading cannot move a median of 7, and a real change (a holiday, a cut) is accepted again
+  from the 5th weigh-in instead of being excluded for good.
+- **Trend:** gap-aware exponential smoothing, `trend_t = trend_{t−1} + (w_t − trend_{t−1}) × (1 − e^(−Δdays/7))`,
+  started at the first accepted weight. It lags a steady change by about a week of that change.
+- **Means:** 7 and 28 days, from at least 3 and 8 accepted values.
+- **Slope:** least-squares line over the accepted values of the last 28 days (at least 8 values over at least 14
+  days), in kg/week and in % of the window's mean weight per week.
+- **Composition:** bio-impedance moves with hydration and time of day, so single readings are never interpreted.
+  28-day means of fat %, fat mass, fat-free mass, muscle mass and water %, **from morning weigh-ins only**, against
+  the previous 28 days; a measure with fewer than 8 values in either window is left out. Fat % comes from fat mass
+  and the reverse when only one is given; fat-free mass = weight − fat mass.
+- **Fat / lean share of a change:** when the 28-day weight mean moved by at least 1.0 kg against the previous 28
+  days, the change in mean fat mass and in mean fat-free mass as shares of their sum (the scale's estimate).
+- **Power to weight:** `athlete.yaml ftp / trend`.
+- **Weekly means** (28-day pack): the last 4 calendar weeks, weight from the accepted representative weights, fat %
+  and muscle mass from the morning ones.
+
+Flags (appended to the brief's flags):
+
+| Flag | Rule |
+|---|---|
+| Last weigh-in is old | more than 10 days ago; only when the source is the body log (Garmin's or a hand-written weight would flag forever) |
+| Fast loss | slope ≤ −0.75 % of body weight per week; ≤ −1 % with stronger wording (a fuelling risk in training) |
+| Gain | slope ≥ +0.5 % per week |
+| Fluid swing | the last representative weight (today or yesterday) differs by ≥ 1.5 % from the day before's, both morning weigh-ins (an afternoon reading followed by a morning one is a kilo apart as a matter of course) |
+| Lean share of a loss | 28-day mean down by ≥ 1.0 kg with ≥ 40 % of it fat-free mass ("da confermare") |
+| Excluded readings | outliers in the last 14 days, with their number |
+
+Problems of the file itself (unreadable rows, a broken header) are reported with the other personal files.

@@ -166,7 +166,7 @@ class OptionalEndpoints(_Model):
 
 
 class ContextSettings(_Model):
-    daily_token_budget: int = 3500  # includes the coaching state (~1 000 tokens at most, D-062)
+    daily_token_budget: int = 3700  # includes the coaching state (~1 000 tokens at most, D-062) and the body block
     weekly_token_budget: int = 6000
     recent_activities: int = 10
     state_stale_days: int = 7  # a coaching state older than this is flagged and must be confirmed (D-063)

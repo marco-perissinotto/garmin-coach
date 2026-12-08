@@ -1,0 +1,53 @@
+# Body log
+
+Weight and body composition live in `body-log.csv`, one row per weigh-in, in the profile folder: `<app data>/config/`,
+or the folder set with `garmin-coach profile link`, shared between machines with the other personal files (D-094).
+garmin-coach never contacts Withings. The design and the remaining phases are in `docs/PLAN-BODY.md`; it will be
+folded into this document when Phase 7 is complete. Formulas are in `docs/METRICS.md`.
+
+## The file
+
+UTF-8, comma-separated, dot decimals, rows sorted by date and time. Only `date` and `weight_kg` are required:
+
+`date,time,weight_kg,fat_pct,fat_mass_kg,muscle_mass_kg,bone_mass_kg,water_pct,bmi,visceral_fat,bmr_kcal,heart_rate_bpm,source,note`
+
+`time` is the local wall clock (`HH:MM`), empty when unknown. `source` is `withings` (read from the Withings website
+in the chat), `withings-export` (Withings' data export), `manual` (typed or dictated) or `garmin` (copied from the
+cache). Ranges and the merge rules are in PLAN-BODY §2. The file can be edited by hand or in a spreadsheet: a row
+that cannot be read is reported (`doctor`, `status`, the brief's flags) and kept as it is; a file whose header lacks
+`date` or `weight_kg` is reported and never overwritten. Example: `config/body-log.example.csv`.
+
+## Filling it
+
+| How | Command |
+|---|---|
+| One weigh-in | `garmin-coach body add 2026-12-08 72.4 --time 07:12 --fat-pct 12.1` |
+| Withings' export (`weight.csv` of the account data export, free) | `garmin-coach body import weight.csv` (`--dry-run` first to see what changes) |
+| A copy of the log (a conflict copy, a backup, another machine's file) | `garmin-coach body import "body-log (1).csv"` |
+| The weigh-ins already in the Garmin cache, for the days the log lacks | `garmin-coach body import --from-garmin` |
+| From the chat | `log_weigh_ins` (Phase 7.3) |
+
+Imports are all or nothing (`--skip-invalid` takes the valid rows) and safe to repeat: weigh-ins already there are
+reported as `unchanged`. `garmin-coach body show [--days N] [--json]` lists the rows, `body remove DATE [TIME]`
+deletes one. Every version written is copied to `<app data>/backups/` (20 kept, `body.backups`), so
+`garmin-coach body restore` brings back the last state after a deletion or a bad edit; `restore --list` lists the
+copies, `restore NAME` puts back a given one.
+
+## Where weight is shown
+
+One source at a time (D-097): the body log when it has a valid row, else Garmin's weigh-ins, else the weight written
+in `athlete.yaml`. The source is always named.
+
+| Where | What |
+|---|---|
+| Daily brief, section «Peso e composizione» (after «Recupero») | last weigh-in with its measures, trend, 7/28-day means, 28-day slope, W/kg, the 28-day composition comparison from morning weigh-ins; absent when there is no weight at all |
+| Brief flags | old last weigh-in (log only), fast loss, gain, fluid swing, lean share of a loss, excluded readings |
+| 28-day pack | weekly means of the last 4 weeks (weight, fat %, muscle mass), trend and slope, composition comparison |
+| Athlete pack | the trend weight, its date and source, in the profile line |
+| `get_daily_brief` | the same `body` block as JSON |
+| `get_weight(start, end)` | the rows with every measure, `source`, and a `summary` as of `end`. With the log as source it makes no Garmin call |
+| `get_sync_status`, `status --json`, `doctor` | rows, first and last date, days since the last weigh-in, problems |
+| `garmin-coach://knowledge/body-log` | the file verbatim |
+
+Settings (`settings.yaml`, block `body`): `morning_window` (`["03:00", "12:00"]`), `outlier_pct` (3.0), `backups`
+(20), `max_entries_per_call` (200).

@@ -712,7 +712,7 @@ fit:                             # FIT files, docs/FIT.md (replaces sync.downloa
   max_laps: 300
   series_points: 48
 optional_endpoints: {nutrition: false, womens_health: false, hydration: true, spo2: true}
-context: {daily_token_budget: 3500, weekly_token_budget: 6000, recent_activities: 10, state_stale_days: 7}
+context: {daily_token_budget: 3700, weekly_token_budget: 6000, recent_activities: 10, state_stale_days: 7}
 ```
 
 ### 11.2 Narrative knowledge (Markdown) and the one-time knowledge transfer

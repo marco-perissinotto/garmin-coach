@@ -104,8 +104,11 @@ Cosa trova Claude nel server:
 - **Prompt:** `daily_checkin`, `weekly_review`, `plan_week`, `race_readiness`, `explain_metric`. Ognuno include già i
   pack che servono.
 - **Risorse:** i pack (`garmin-coach://context/daily-brief`, `last-7d`, `last-28d`, `athlete`, `events`), la storia,
-  le regole e lo stato di coaching (`garmin-coach://knowledge/history`, `.../coach-notes`, `.../coaching-state`) e lo
-  stato della cache (`garmin-coach://status`).
+  le regole e lo stato di coaching (`garmin-coach://knowledge/history`, `.../coach-notes`, `.../coaching-state`), il
+  registro delle pesate (`.../body-log`) e lo stato della cache (`garmin-coach://status`).
+- **Peso:** `get_weight` e il brief leggono il peso da una fonte sola: il registro delle pesate (`body-log.csv`, vedi
+  [docs/BODY.md](docs/BODY.md)) se ha almeno una riga, altrimenti le pesate di Garmin, altrimenti il peso scritto in
+  `athlete.yaml`. Dal registro non parte nessuna chiamata a Garmin.
 
 ## Dove stanno i dati
 

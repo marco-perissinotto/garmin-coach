@@ -200,7 +200,9 @@ it, and the packs are rendered on demand, so they always read the current file.
 **Representative weigh-in of a day.** Among the day's rows: the earliest with a time inside `body.morning_window`
 (default 03:00–12:00) → `morning = true`; else the earliest timed row; else the row without a time. **Outlier
 guard:** a representative weight more than `body.outlier_pct` (3 %) away from the median of the previous 7
-accepted days is excluded from every metric and reported (somebody else on the scale, a misread value); with fewer
+accepted days (*amended in 7.2, D-098: the previous 7 representative weights of the last 14 days, excluded ones
+included, so a real change is not excluded for good*) is excluded from every metric and reported (somebody else on
+the scale, a misread value); with fewer
 than 3 previous accepted days there is no guard.
 
 **Weight trend.**
@@ -409,6 +411,21 @@ past-date brief; `context show daily --offline` still under 1 s with a 4 000-row
 
 **Accept:** with a log of real weigh-ins the brief shows last weigh-in, trend and slope; with an empty log and the
 five Garmin weigh-ins it shows those, labelled Garmin; `sync` makes no extra call because of the body log.
+**Done 2026-12-08.** Accepted on the owner's real `weight.csv` in a temporary `GARMIN_COACH_HOME` (empty cache): the
+brief shows the last weigh-in with its measures and the trend, the athlete pack the trend weight, the 28-day pack
+the weekly table. No slope yet: the export has two weigh-ins in the last 28 days (the slope needs 8 over 14 days),
+so it appears once the owner weighs regularly. The Garmin case is covered by the fake client's weekly weigh-ins
+(golden brief) and by `test_brief_with_garmin_weigh_ins_only`; it was not run on the owner's cache. The accessor reads
+the cache only, and `get_weight` skips the gate with the log as source (fake call count 0), so no sync call depends
+on the log. Notes for the next phases:
+- The real data changed two rules: the outlier reference (D-098) and the fluid-swing flag, which now compares two
+  **morning** weigh-ins only (the owner's first afternoon reading followed by a morning one was 1.2 kg apart).
+- `pack.body` is the JSON of `get_daily_brief`'s `body` key and of the template; `get_weight`'s `summary` is the same
+  block without `weeks`. `metrics/body.summarize` takes the rows of one source and an "as of" day; the dashboard
+  (7.4) should call it too rather than reading `inputs.athlete.weight_kg`.
+- The brief shows fat % when the scale gives it, else fat mass in kg (Withings' export gives kg).
+- The daily budget is 3 700 (D-062 extended); the body section measures ~90 tokens with every line present (cap 150, tested).
+- D-094..D-098 record the decisions of §12 except the FIT export (7.5).
 
 ### Phase 7.3 — Recording from the chat
 `log_weigh_ins`, server registration and description, `SKILL.md`, `coach-instructions.md.j2` (both languages), the

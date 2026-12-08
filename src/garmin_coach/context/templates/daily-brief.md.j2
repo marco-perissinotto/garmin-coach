@@ -92,6 +92,24 @@ Nessun dato di sonno per stanotte.
 - Stress ieri: nessun dato.
 {% endif %}
 
+{% if p.body %}
+{% set b = p.body %}{% set l = b.last %}
+## Peso e composizione ({{ b.source_label }})
+{% if b.source == "athlete.yaml" %}
+{{ l.weight_kg }} kg{% if l.date %} al {{ l.date | ddmm }}{% endif %}; nessuna pesata registrata.
+{% else %}
+Ultima pesata {{ l.date | ddmm }}{% if l.get("time") %} {{ l.time }}{% endif %}{% if b.days_since_last == 1 %} (ieri){% elif b.days_since_last %} ({{ b.days_since_last }} giorni fa){% endif %}: {{ l.weight_kg }} kg{% for k, name, unit in (("fat_pct", "grasso", "%"), ("fat_mass_kg", "massa grassa", " kg"), ("muscle_mass_kg", "muscoli", " kg"), ("water_pct", "acqua", "%")) %}{% if l.get(k) is not none and not (k == "fat_mass_kg" and l.get("fat_pct") is not none) %}, {{ name }} {{ l[k] }}{{ unit }}{% endif %}{% endfor %}.
+{% if b.get("trend_kg") is not none %}
+Tendenza {{ "%.1f" | format(b.trend_kg) }} kg{% if b.get("mean7_kg") is not none %} · media 7 g {{ "%.1f" | format(b.mean7_kg) }}{% endif %}{% if b.get("mean28_kg") is not none %} · 28 g {{ "%.1f" | format(b.mean28_kg) }}{% endif %}{% if b.get("slope_kg_week") is not none %} · pendenza {{ "%+.2f" | format(b.slope_kg_week) }} kg/settimana ({{ "%+.1f" | format(b.slope_pct_week) }}%){% endif %}{% if b.get("w_per_kg") %} · {{ "%.2f" | format(b.w_per_kg) }} W/kg{% endif %}.
+{% endif %}
+{% set comp = b.get("composition") or {} %}
+{% set shown = (("fat_pct", "grasso", "%"), ("fat_free_mass_kg", "massa magra", " kg"), ("muscle_mass_kg", "muscoli", " kg")) | selectattr(0, "in", comp) | list %}
+{% if shown %}
+Composizione (pesate del mattino, 28 g contro i 28 precedenti): {% for k, name, unit in shown %}{{ name }} {{ comp[k].previous }} → {{ comp[k].recent }}{{ unit }}{{ "; " if not loop.last }}{% endfor %}.
+{% endif %}
+{% endif %}
+{% endif %}
+
 ## Attività
 {% for label, acts in (("Oggi", p.activities_today), ("Ieri", p.activities_yesterday)) %}
 **{{ label }}:**{% if not acts %} nessuna attività registrata.{% endif %}

@@ -23,4 +23,26 @@ _Il VO2max non è disponibile tramite la Personal API: si usano indicatori di ef
 
 **Migliori potenze 90 giorni (W):** {% if p.power_bests %}{% for where, b in p.power_bests.items() %}{{ "all'aperto" if where == "outdoor" else "indoor" }} {% for d, w in b.items() %}{{ d }} {{ w }}{% if not loop.last %}, {% endif %}{% endfor %}{% if not loop.last %}; {% endif %}{% endfor %}. Non confrontare direttamente indoor e all'aperto.{% else %}nessun dato di potenza.{% endif %}
 
+{% set b = p.body %}
+{% if b and b.get("weeks") %}
+## Peso e composizione ({{ b.source_label }})
+| Settimana | Pesate | Peso medio | Grasso % | Muscoli kg |
+|---|---:|---:|---:|---:|
+{% for w in b.weeks %}
+| {{ w.label }} | {{ w.n }} | {{ w.weight_kg if w.weight_kg is not none else "–" }} | {{ w.fat_pct if w.fat_pct is not none else "–" }} | {{ w.muscle_mass_kg if w.muscle_mass_kg is not none else "–" }} |
+{% endfor %}
+
+_Medie del peso rappresentativo di ogni giorno (la prima pesata del mattino); grasso e muscoli solo dalle pesate del mattino. Le pesate escluse come anomale non contano._
+{% if b.get("trend_kg") is not none %}
+**Tendenza:** {{ "%.1f" | format(b.trend_kg) }} kg{% if b.get("slope_kg_week") is not none %}, pendenza 28 giorni {{ "%+.2f" | format(b.slope_kg_week) }} kg/settimana ({{ "%+.1f" | format(b.slope_pct_week) }}% del peso){% endif %}.
+{% endif %}
+{% set comp = b.get("composition") or {} %}
+{% if comp %}
+**Composizione** (pesate del mattino, ultimi 28 giorni contro i 28 precedenti): {% for k, name, unit in (("fat_pct", "grasso", "%"), ("fat_mass_kg", "massa grassa", " kg"), ("fat_free_mass_kg", "massa magra", " kg"), ("muscle_mass_kg", "muscoli", " kg"), ("water_pct", "acqua", "%")) | selectattr(0, "in", comp) %}{{ name }} {{ comp[k].previous }} → {{ comp[k].recent }}{{ unit }}{{ "; " if not loop.last }}{% endfor %}.{% if b.get("change") %} Il peso medio è cambiato di {{ "%+.1f" | format(b.change.weight_kg) }} kg: {{ "%.0f" | format(b.change.fat_share * 100) }}% massa grassa, {{ "%.0f" | format(b.change.lean_share * 100) }}% massa magra (stima della bilancia).{% endif %}
+
+{% else %}
+_Composizione: servono almeno 8 pesate del mattino con la composizione in ciascuno dei due periodi di 28 giorni._
+{% endif %}
+{% else %}
 **Peso:** {{ p.athlete.weight or "nessun dato" }}.
+{% endif %}

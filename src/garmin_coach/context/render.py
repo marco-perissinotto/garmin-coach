@@ -65,7 +65,7 @@ def build_and_render(conn: sqlite3.Connection, paths: Paths, settings: Settings,
     builder.ensure_metrics(conn, inputs, today, builder.inputs_mtime(paths.config_dir))
     pack = builder.build(conn, inputs, clock=clock, freshness=freshness,
                          recent_n=settings.context.recent_activities,
-                         state_stale_days=settings.context.state_stale_days)
+                         state_stale_days=settings.context.state_stale_days, body_settings=settings.body)
     texts = {n: render(pack, n) for n in (PACKS if write else names)}
     if write:
         out = paths.context_dir

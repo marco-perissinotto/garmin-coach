@@ -223,8 +223,11 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
 
     @mcp.tool()
     def get_weight(start: StartArg = None, end: EndArg = None, max_age_minutes: MaxAge = None) -> dict[str, Any]:
-        """Weigh-ins (kg, body fat %, muscle mass kg) in a range, default last 90 days; falls back to the weight the
-        athlete wrote in athlete.yaml when Garmin has none."""
+        """Weigh-ins in a range (default last 90 days) with every measure the scale gave (kg, fat %, fat/muscle/bone
+        mass kg, water %, BMI...), plus a summary as of `end`: trend weight, 7/28-day means, 28-day slope, 28-day
+        composition means from morning weigh-ins against the previous 28 days, W/kg, readings excluded as outliers.
+        `source` says where they come from, one source at a time: the body log (body-log.csv, read locally, no
+        Garmin call), else Garmin's weigh-ins, else the weight written in athlete.yaml."""
         return service.get_weight(start, end, max_age_minutes)
 
     @mcp.tool()
@@ -335,6 +338,12 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
                   description="The current short-term coaching state (coaching-state.yaml).")
     def knowledge_state() -> str:
         return service.knowledge_text("coaching-state")
+
+    @mcp.resource("garmin-coach://knowledge/body-log", name="body-log", mime_type="text/csv",
+                  description="The weigh-in history (body-log.csv): weight and body composition, one row per "
+                              "weigh-in.")
+    def knowledge_body_log() -> str:
+        return service.knowledge_text("body-log")
 
     @mcp.resource("garmin-coach://status", name="status", mime_type="application/json",
                   description="Sync status: history loaded, cache age per tier, running job progress.")

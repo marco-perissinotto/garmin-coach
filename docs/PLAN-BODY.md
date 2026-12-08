@@ -109,9 +109,15 @@ A weigh-in is identified by `(date, time)`, `time` possibly empty. Adding a row 
 1. **Same key** → merge into the existing row: each non-empty value of `n` replaces the stored one, empty values of
    `n` keep the stored ones (`source` and `note` follow the same rule).
 2. **Same weigh-in under another key** → also a merge. This is the case when: the dates are equal, the weights
-   differ by at most 0.05 kg, and either one of the two times is empty or the times differ by at most 2 minutes.
-   The merged row keeps the non-empty time (the earlier one when both exist).
+   differ by at most 0.05 kg, and either one of the two times is empty, or the times differ by at most 2 minutes
+   **and the two rows come from different sources**. The merged row keeps the non-empty time (the earlier one when
+   both exist). *Amended in 7.1b:* the owner's export holds two weigh-ins 93 seconds and 0.03 kg apart; without
+   the source condition they were merged and every re-import flipped them. Two timed readings of one source are
+   two weigh-ins; only the same reading arriving by two paths (chat and export) can carry slightly different times.
 3. Otherwise → a new row.
+
+The `source` alone is not a change (amended in 7.1b): the same weigh-in recorded from the chat and found again in
+the export stays `unchanged`; when another value changes, the source follows the row that brought it.
 
 The result of an add is reported per row as `added`, `updated` (something changed) or `unchanged`. **An `updated`
 row lists every value it replaced** (`changes: {"weight_kg": [74.2, 72.4]}`, old then new), so an overwrite is never
@@ -124,10 +130,13 @@ measures completes the earlier one.
 One function, `body.add_rows(paths, rows, now) -> AddResult`, used by the tool, the CLI and the importer:
 - take a `filelock` lock on `<app data>/body-log.lock` (app data, not the shared folder), re-read the file, merge;
 - when nothing changed, do not touch the file;
-- otherwise copy the current file to `<app data>/backups/body-log.bak-<YYYYMMDD-HHMMSS>.csv` (local; keep the
-  newest `body.backups`, default 20; the `.bak-` form is the one `profile.unlink` already uses and can never be
-  taken for a sync conflict copy), then write `body-log.csv.tmp` next to the target and `os.replace` it (same pattern
-  and same caveat as `state.save_state`, D-088);
+- otherwise write `body-log.csv.tmp` next to the target and `os.replace` it (same pattern and same caveat as
+  `state.save_state`, D-088), then copy the file just written to
+  `<app data>/backups/body-log.bak-<YYYYMMDD-HHMMSS>.csv` (local; keep the newest `body.backups`, default 20; the
+  `.bak-` form is the one `profile.unlink` already uses and can never be taken for a sync conflict copy). Before
+  writing, the version being replaced is copied too when it is not already the newest backup (a hand edit, the
+  other machine). *Amended in 7.1b:* the first design copied only the previous version, so a log written once and
+  then lost could not be restored; now the newest backup is always the log's last state;
 - the folder comes from `Paths.writable_config_dir()`: a linked folder that is not reachable raises
   `ProfileUnavailable` and nothing is written (D-087).
 
@@ -382,6 +391,12 @@ file, a valid file and a file with problems.
 
 **Accept:** `body import` of the same file twice adds nothing the second time; deleting `body-log.csv` and running
 `body restore` brings it back; `doctor` reports rows, first and last date.
+**Done 2026-12-08**, accepted on the owner's real `weight.csv` in a temporary `GARMIN_COACH_HOME` (114 weigh-ins
+2021-04-22 .. 2026-12-08, 3 with composition, 6 without a time; re-import unchanged; restore after deletion).
+Notes for 7.2: the two amendments above (§2.3 rule 2, §2.4 backups) came from that real file; `status --json` and
+`build_status` already carry the `body_log` block (`body.summary`), so `get_sync_status` has it without further
+work; `--from-garmin` turns Garmin's GMT timestamp into local time, and a 9 kg-style broken Garmin reading is
+reported as invalid, not imported.
 
 ### Phase 7.2 — Metrics and packs
 `metrics/body.py`, the accessor, `ContextPack.body`, the three templates, `get_weight`, `get_daily_brief`,

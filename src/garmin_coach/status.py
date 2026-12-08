@@ -6,7 +6,7 @@ import sqlite3
 from datetime import timedelta
 from typing import Any
 
-from . import profile
+from . import body, profile
 from .clock import Clock, local_today, parse_iso, system_clock
 from .fit import store as fit_store
 from .garmin.endpoints import REFRESH_TIERS, Tier
@@ -98,5 +98,6 @@ def build_status(conn: sqlite3.Connection, settings: Settings, clock: Clock = sy
         "key_age_days": key.age_days,
         "key_warning": key_warning(key),
         "profile": profile.status(paths).as_dict(),
+        "body_log": body.summary(body.load_body_log(paths, local_today(now)), local_today(now)),
         "fit": _fit_block(conn, settings, paths, clock, states, running),
     }

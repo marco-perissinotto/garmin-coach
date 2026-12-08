@@ -281,6 +281,14 @@ def _status_table(s: dict[str, Any]) -> Any:
             t.caption += " [red]NOT REACHABLE[/]"
         elif prof["conflicts"]:
             t.caption += f" [yellow]possible conflict copies: {', '.join(prof['conflicts'])}[/]"
+    bl = s.get("body_log") or {}
+    if bl.get("rows"):
+        last = bl["last"]
+        when = f"{last['date']} {last['time']}" if last.get("time") else last["date"]
+        t.caption += (f"\nbody log: {bl['rows']} weigh-ins, last {when} {last['weight_kg']} kg "
+                      f"({bl['days_since_last']} d ago)")
+    if bl.get("problems"):
+        t.caption += f"\n[yellow]body log: {len(bl['problems'])} problems (garmin-coach body show)[/]"
     fit = s.get("fit") or {}
     if fit:
         t.caption += (f"\nFIT: {fit['ok']} ok · {fit['pending']} pending · {fit['no_file']} no file · "
@@ -691,18 +699,18 @@ def body_show(
                           "problems": log.problems}, ensure_ascii=False, indent=2))
         return
     if a.paths.shared_profile is not None and not a.paths.config_dir.is_dir():
-        err.print(f"[red]the shared profile folder {a.paths.config_dir} is not reachable[/]", highlight=False)
+        err.print(f"[red]the shared profile folder {a.paths.config_dir} is not reachable[/]", highlight=False, soft_wrap=True)
         raise typer.Exit(1)
     console.print(f"{path}: {len(log.rows)} weigh-ins" + ("" if days <= 0 else f", {len(rows)} in the last {days} "
-                  "days"), highlight=False)
+                  "days"), highlight=False, soft_wrap=True)
     if rows:
         cols = [c for c in _BODY_SHOW if any(body_m.cell(r, c[0]) for r in rows)]
-        console.print("date        " + " ".join(f"{h:>{w}}" for _, h, w in cols), highlight=False)
+        console.print("date        " + " ".join(f"{h:>{w}}" for _, h, w in cols), highlight=False, soft_wrap=True)
         for r in rows:
             console.print(f"{r.date.isoformat()}  " + " ".join(f"{body_m.cell(r, c):>{w}}" for c, _, w in cols),
-                          highlight=False, markup=False)
+                          highlight=False, markup=False, soft_wrap=True)
     for p in log.problems:
-        err.print(p, style="yellow", highlight=False, markup=False)
+        err.print(p, style="yellow", highlight=False, markup=False, soft_wrap=True)
 
 
 @body_cli.command("add")
@@ -737,14 +745,134 @@ def body_add(
         row = body_m.make_row(values, local_today(now))
         res = body_m.add_rows(a.paths, [row], now, keep_backups=a.settings.body.backups).results[0]
     except (body_m.BodyLogError, ProfileUnavailable) as exc:
-        err.print(f"[red]{exc}[/]", highlight=False, markup=False)
+        err.print(f"[red]{exc}[/]", highlight=False, markup=False, soft_wrap=True)
         raise typer.Exit(1) from None
     stored = res.row
     when = f"{stored.date.isoformat()} {stored.time}" if stored.time else stored.date.isoformat()
     line = f"{res.status}: {when} {body_m.cell(stored, 'weight_kg')} kg"
     if res.changes:
         line += " (" + ", ".join(f"{k} {'' if o is None else o} -> {n}" for k, (o, n) in res.changes.items()) + ")"
-    console.print(line, highlight=False, markup=False)
+    console.print(line, highlight=False, markup=False, soft_wrap=True)
+
+
+def _changes_line(res: Any) -> str:
+    when = f"{res.row.date.isoformat()} {res.row.time}" if res.row.time else res.row.date.isoformat()
+    return f"  {when}: " + ", ".join(f"{k} {'' if o is None else o} -> {n}" for k, (o, n) in res.changes.items())
+
+
+@body_cli.command("import")
+def body_import(
+    file: Annotated[Path | None, typer.Argument(help="A copy of the log, a spreadsheet with its columns, or "
+                                                     "Withings' weight export (weight.csv).")] = None,
+    from_garmin: Annotated[bool, typer.Option("--from-garmin", help="Copy the weigh-ins of the local Garmin cache "
+                                                                    "for the days the log does not have.")] = False,
+    dry_run: Annotated[bool, typer.Option("--dry-run", help="Show what would change, write nothing.")] = False,
+    skip_invalid: Annotated[bool, typer.Option("--skip-invalid", help="Import the valid rows of a file that also "
+                                                                      "has invalid ones.")] = False,
+) -> None:
+    """Merge weigh-ins into the body log. Safe to repeat: weigh-ins already there are reported as unchanged.
+    Offline: reads the file or the local cache, never Garmin or Withings."""
+    from . import body as body_m
+    from .clock import local_today
+    from .settings import ProfileUnavailable
+
+    if (file is None) == (not from_garmin):
+        err.print("[red]give a FILE or --from-garmin (one of the two)[/]", soft_wrap=True)
+        raise typer.Exit(2)
+    a = _app()
+    now = a.clock()
+    today = local_today(now)
+    try:
+        if from_garmin:
+            imp = body_m.from_garmin(a.conn, body_m.load_body_log(a.paths, today), today)
+            what = "Garmin cache"
+        else:
+            assert file is not None
+            imp = body_m.read_import(file, today)
+            what = str(file)
+        if imp.invalid and not skip_invalid:
+            for line in imp.invalid[:10]:
+                err.print(f"  {line}", highlight=False, markup=False, soft_wrap=True)
+            if len(imp.invalid) > 10:
+                err.print(f"  ... and {len(imp.invalid) - 10} more", highlight=False, markup=False, soft_wrap=True)
+            err.print(f"{len(imp.invalid)} invalid rows: nothing was written. Fix the file, or pass --skip-invalid "
+                      "to import the valid ones.", style="red", highlight=False, markup=False, soft_wrap=True)
+            raise typer.Exit(1)
+        res = body_m.add_rows(a.paths, imp.rows, now, keep_backups=a.settings.body.backups, dry_run=dry_run)
+    except (body_m.BodyLogError, ProfileUnavailable) as exc:
+        err.print(str(exc), style="red", highlight=False, markup=False, soft_wrap=True)
+        raise typer.Exit(1) from None
+    c = res.counts()
+    console.print(f"{what} ({imp.kind}): {len(imp.rows)} weigh-ins read; added {c['added']}, updated {c['updated']}, "
+                  f"unchanged {c['unchanged']}" + (f", invalid {len(imp.invalid)} (skipped)" if imp.invalid else ""),
+                  highlight=False, markup=False, soft_wrap=True)
+    updated = [r for r in res.results if r.status == "updated"]
+    for r in updated[:20]:
+        console.print(_changes_line(r), highlight=False, markup=False, soft_wrap=True)
+    if len(updated) > 20:
+        console.print(f"  ... and {len(updated) - 20} more updated", highlight=False, markup=False, soft_wrap=True)
+    if dry_run:
+        console.print("dry run: nothing was written", highlight=False, soft_wrap=True)
+    elif res.written:
+        console.print(f"written: {a.paths.config_dir / body_m.BODY_LOG_FILE}"
+                      + (f" (backup: {res.backup.name})" if res.backup else ""), highlight=False, markup=False, soft_wrap=True)
+    else:
+        console.print("nothing to write: the log already has every weigh-in", highlight=False, soft_wrap=True)
+
+
+@body_cli.command("remove")
+def body_remove(
+    date_: Annotated[str, typer.Argument(metavar="DATE", help="Day of the weigh-in, YYYY-MM-DD.")],
+    time_: Annotated[str | None, typer.Argument(metavar="[TIME]", help="HH:MM, needed when the day has several "
+                                                                      "weigh-ins.")] = None,
+) -> None:
+    """Remove one weigh-in from the body log (a local backup of the previous file is kept)."""
+    from . import body as body_m
+    from .settings import ProfileUnavailable
+
+    a = _app()
+    try:
+        removed = body_m.remove_row(a.paths, body_m.parse_date(date_), time_, a.clock(),
+                                    keep_backups=a.settings.body.backups)
+    except (body_m.BodyLogError, ProfileUnavailable) as exc:
+        err.print(str(exc), style="red", highlight=False, markup=False, soft_wrap=True)
+        raise typer.Exit(1) from None
+    when = f"{removed.date.isoformat()} {removed.time}" if removed.time else removed.date.isoformat()
+    console.print(f"removed: {when} {body_m.cell(removed, 'weight_kg')} kg ({removed.source})", highlight=False,
+                  markup=False, soft_wrap=True)
+
+
+@body_cli.command("restore")
+def body_restore(
+    name: Annotated[str | None, typer.Argument(help="Backup to put back (default: the newest).")] = None,
+    list_: Annotated[bool, typer.Option("--list", help="List the local backups and write nothing.")] = False,
+) -> None:
+    """Put a local backup of the body log back in place. The current file is backed up first."""
+    from . import body as body_m
+    from .settings import ProfileUnavailable
+
+    a = _app()
+    if list_:
+        backups = body_m.list_backups(a.paths)
+        if not backups:
+            console.print(f"no backups in {a.paths.backups_dir}", highlight=False, soft_wrap=True)
+            return
+        for p in reversed(backups):
+            try:
+                log = body_m.parse_text(p.read_bytes().decode("utf-8-sig"))
+                last = log.last()
+                info = f"{len(log.rows)} weigh-ins" + (f", last {last.date.isoformat()}" if last else "")
+            except (OSError, UnicodeDecodeError):
+                info = "unreadable"
+            console.print(f"{p.name}  {info}", highlight=False, markup=False, soft_wrap=True)
+        return
+    try:
+        src, restored = body_m.restore(a.paths, name, a.clock(), keep_backups=a.settings.body.backups)
+    except (body_m.BodyLogError, ProfileUnavailable) as exc:
+        err.print(str(exc), style="red", highlight=False, markup=False, soft_wrap=True)
+        raise typer.Exit(1) from None
+    console.print(f"restored {src.name}: {len(restored.rows)} weigh-ins in "
+                  f"{a.paths.config_dir / body_m.BODY_LOG_FILE}", highlight=False, markup=False, soft_wrap=True)
 
 
 # -- client registration (PLAN §9.1) ------------------------------------------------------------------------------

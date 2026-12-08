@@ -12,11 +12,12 @@ from pathlib import Path
 import yaml
 
 from . import profile
+from .body import load_body_log, summary
 from .clock import Clock, local_today, system_clock
 from .garmin import endpoints as ep
 from .garmin.client import GarminClient, GarminError
 from .secrets import KEY_WARN_DAYS, key_file_status, redact
-from .settings import CONFIG_FILES, KNOWLEDGE_FILES, STATE_FILE, Paths, Settings, is_cloud_synced
+from .settings import BODY_LOG_FILE, CONFIG_FILES, KNOWLEDGE_FILES, STATE_FILE, Paths, Settings, is_cloud_synced
 from .state import derived, load_state
 from .store import db, repo
 
@@ -120,6 +121,7 @@ def run_doctor(paths: Paths, settings: Settings, *, repo_root: Path, online: boo
             checks.append(Check(name, True, f"{p} (~{tokens} tokens)"))
 
     checks.append(_state_check(paths, settings, local_today(clock())))
+    checks.append(_body_check(paths, local_today(clock())))
     checks.extend(_fit_checks(paths, settings, local_today(clock())))
 
     failed = [c for c in checks if not c.ok and c.critical]
@@ -203,6 +205,23 @@ def _fit_checks(paths: Paths, settings: Settings, today: date) -> list[Check]:
     except Exception as exc:  # noqa: BLE001 - the database check above already reports a broken DB
         out.append(Check("FIT coverage", False, redact(str(exc)), critical=False))
     return out
+
+
+def _body_check(paths: Paths, today: date) -> Check:
+    """The optional body log (docs/PLAN-BODY.md): absent is fine, otherwise its size, dates and problems."""
+    log = load_body_log(paths, today)
+    p = paths.config_dir / BODY_LOG_FILE
+    if not log.exists:
+        return Check(BODY_LOG_FILE, True, "none yet (garmin-coach body add | import, or the coach records weigh-ins)",
+                     critical=False)
+    s = summary(log, today)
+    detail = f"{p} ({s['rows']} weigh-ins"
+    if s["rows"]:
+        detail += f", {s['first']} .. {s['last']['date']}, last {s['days_since_last']} days ago"
+    detail += ")"
+    if log.problems:
+        detail += "; " + "; ".join(log.problems[:3]) + ("; ..." if len(log.problems) > 3 else "")
+    return Check(BODY_LOG_FILE, not log.problems, detail, critical=False)
 
 
 def _state_check(paths: Paths, settings: Settings, today: date) -> Check:

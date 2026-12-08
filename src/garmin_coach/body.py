@@ -1,8 +1,9 @@
 """The body log: weight and body-composition history in ``body-log.csv`` of the profile folder (docs/PLAN-BODY.md).
 
 One row per weigh-in, shared between machines with the rest of the profile (D-085). It is filled by the coach
-(``log_weigh_ins``), the CLI (``garmin-coach body add``) or an import; garmin-coach never contacts Withings.
-Pure module: no MCP imports, no network.
+(``log_weigh_ins``), the CLI (``garmin-coach body add``) or an import (a copy of the log, Withings' weight export,
+the weigh-ins already in the Garmin cache); garmin-coach never contacts Withings. Pure module: no MCP imports, no
+network (``from_garmin`` reads the local cache through the connection it is given).
 
 Loading never raises: a missing file is an empty log with no problem; a row that cannot be read is skipped,
 reported, and written back on the next save under the same columns, so a save never deletes what a human typed.
@@ -18,8 +19,10 @@ import io
 import os
 import re
 import shutil
+import sqlite3
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -126,6 +129,7 @@ class BodyLog:
     rows: list[BodyRow] = field(default_factory=list)  # valid rows, sorted by date and time
     problems: list[str] = field(default_factory=list)  # Italian lines for Inputs.problems, the brief and doctor
     kept: list[dict[str, str]] = field(default_factory=list)  # unreadable rows by column, written back unchanged
+    invalid: list[str] = field(default_factory=list)  # one line per unreadable row ("riga N non valida (...)")
     extra_columns: list[str] = field(default_factory=list)  # unknown header names, in file order
     unreadable: str | None = None  # why the whole file cannot be used: it is then never overwritten
     exists: bool = False
@@ -148,7 +152,7 @@ class RowResult:
 class AddResult:
     results: list[RowResult]
     written: bool
-    backup: Path | None = None
+    backup: Path | None = None  # the local copy of the file just written
 
     def counts(self) -> dict[str, int]:
         out = {"added": 0, "updated": 0, "unchanged": 0}
@@ -287,7 +291,7 @@ def parse_text(text: str, today: dt.date | None = None) -> BodyLog:
         log.problems.append(f"{BODY_LOG_FILE} non valido ({log.unreadable})")
         return log
     log.extra_columns = [n for n in canon if n not in COLUMNS]
-    invalid: list[str] = []
+    invalid = log.invalid
     for i in range(start + 1, len(records)):
         rec = records[i]
         if not any(c.strip() for c in rec):
@@ -349,21 +353,28 @@ def _minutes(hhmm: str) -> int:
 
 
 def _same_weigh_in(a: BodyRow, n: BodyRow) -> bool:
-    """Rule 2 of §2.3: same day, weights within 0.05 kg, and one time missing or the times within 2 minutes."""
+    """Rule 2 of §2.3: same day, weights within 0.05 kg, and either one time missing (a dictated weight) or the
+    times within 2 minutes **from two different sources**. Two timed readings of one source are two weigh-ins:
+    stepping on the scale twice in a row gives two rows in Withings' export (seen in the owner's data), and only the
+    same reading arriving by two paths (the chat and the export) can carry slightly different times."""
     if a.date != n.date or abs(a.weight_kg - n.weight_kg) > MERGE_WEIGHT_KG + 1e-9:
         return False
     if not a.time or not n.time:
         return True
-    return abs(_minutes(a.time) - _minutes(n.time)) <= MERGE_MINUTES
+    return a.source != n.source and abs(_minutes(a.time) - _minutes(n.time)) <= MERGE_MINUTES
 
 
 def _merge(stored: BodyRow, n: BodyRow) -> dict[str, list[Any]]:
-    """Each non-empty value of ``n`` replaces the stored one; returns what changed as [old, new]."""
+    """Each non-empty value of ``n`` replaces the stored one; returns what changed as [old, new].
+
+    The ``source`` alone is not a change: the same weigh-in recorded from the chat (``withings``) and found again in
+    the monthly export (``withings-export``) stays ``unchanged``. When another value changes, the source follows the
+    row that brought it."""
     changes: dict[str, list[Any]] = {}
     if n.time and n.time != stored.time and (not stored.time or _minutes(n.time) < _minutes(stored.time)):
         changes["time"] = [stored.time, n.time]
         stored.time = n.time
-    for name in (*MEASURES, "source", "note"):
+    for name in (*MEASURES, "note"):
         new = getattr(n, name)
         old = getattr(stored, name)
         if new is not None and new != old:
@@ -373,6 +384,9 @@ def _merge(stored: BodyRow, n: BodyRow) -> dict[str, list[Any]]:
         if v.strip() and stored.extra.get(k) != v:
             changes[k] = [stored.extra.get(k), v]
             stored.extra[k] = v
+    if changes and n.source != stored.source:
+        changes["source"] = [stored.source, n.source]
+        stored.source = n.source
     return changes
 
 
@@ -438,18 +452,14 @@ def _backup(paths: Paths, src: Path, now: dt.datetime, keep: int) -> Path | None
     return dst
 
 
-def add_rows(paths: Paths, rows: Sequence[BodyRow] | Iterable[BodyRow], now: dt.datetime, *,
-             keep_backups: int = 20) -> AddResult:
-    """Merge ``rows`` (already validated with ``make_row``) into the log under a lock; rewrite the file only when
-    something changed, after a local backup. Raises ``ProfileUnavailable`` (linked folder not reachable) and
-    ``BodyLogError`` (unreadable file, lock busy)."""
+@contextmanager
+def _locked(paths: Paths) -> Iterator[Path]:
+    """The path of the log to write, held under the thread lock and the cross-process file lock. Raises
+    ``ProfileUnavailable`` (linked folder not reachable) before taking the lock, ``BodyLogError`` when busy."""
     from filelock import FileLock, Timeout  # lazy: loading the log must stay cheap
 
-    rows = list(rows)
-    folder = paths.writable_config_dir()
-    path = folder / BODY_LOG_FILE
+    path = paths.writable_config_dir() / BODY_LOG_FILE
     paths.home.mkdir(parents=True, exist_ok=True)
-    today = now.astimezone().date()
     with _THREAD_LOCK:
         lock = FileLock(str(paths.home / LOCK_FILE), thread_local=False, is_singleton=False)
         try:
@@ -457,15 +467,245 @@ def add_rows(paths: Paths, rows: Sequence[BodyRow] | Iterable[BodyRow], now: dt.
         except Timeout:
             raise BodyLogError(f"{BODY_LOG_FILE} is being written by another process: retry") from None
         try:
-            log = load_body_log(paths, today)
-            if log.unreadable:
-                raise BodyLogError(f"{BODY_LOG_FILE} cannot be read ({log.unreadable}): fix it by hand, nothing "
-                                   "was written")
-            results = [merge_into(log, r) for r in rows]
-            if all(r.status == "unchanged" for r in results):
-                return AddResult(results, written=False)
-            backup = _backup(paths, path, now, keep_backups) if path.exists() else None
-            _write_atomic(path, dump(log))
-            return AddResult(results, written=True, backup=backup)
+            yield path
         finally:
             lock.release()
+
+
+def _load_for_write(paths: Paths, today: dt.date) -> BodyLog:
+    log = load_body_log(paths, today)
+    if log.unreadable:
+        raise BodyLogError(f"{BODY_LOG_FILE} cannot be read ({log.unreadable}): fix it by hand, nothing was written")
+    return log
+
+
+def _same_as_newest_backup(paths: Paths, path: Path) -> bool:
+    backups = list_backups(paths)
+    try:
+        return bool(backups) and backups[-1].read_bytes() == path.read_bytes()
+    except OSError:
+        return False
+
+
+def _write_with_backups(paths: Paths, path: Path, text: str, now: dt.datetime, keep_backups: int) -> Path | None:
+    """Write the log; the newest local backup is always a copy of what the log holds after the write, so a deleted
+    or damaged log can be restored to its last state. The version being replaced is backed up first too, unless it
+    is already the newest backup (it changed outside garmin-coach: a hand edit, the other machine)."""
+    if path.exists() and not _same_as_newest_backup(paths, path):
+        _backup(paths, path, now, keep_backups)
+    _write_atomic(path, text)
+    return _backup(paths, path, now, keep_backups)
+
+
+def _save(paths: Paths, path: Path, log: BodyLog, now: dt.datetime, keep_backups: int) -> Path | None:
+    return _write_with_backups(paths, path, dump(log), now, keep_backups)
+
+
+def add_rows(paths: Paths, rows: Sequence[BodyRow] | Iterable[BodyRow], now: dt.datetime, *,
+             keep_backups: int = 20, dry_run: bool = False) -> AddResult:
+    """Merge ``rows`` (already validated with ``make_row``) into the log under a lock; rewrite the file only when
+    something changed, after a local backup. ``dry_run`` computes the same result and writes nothing. Raises
+    ``ProfileUnavailable`` (linked folder not reachable) and ``BodyLogError`` (unreadable file, lock busy)."""
+    rows = list(rows)
+    today = now.astimezone().date()
+    with _locked(paths) as path:
+        log = _load_for_write(paths, today)
+        results = [merge_into(log, r) for r in rows]
+        if dry_run or all(r.status == "unchanged" for r in results):
+            return AddResult(results, written=False)
+        return AddResult(results, written=True, backup=_save(paths, path, log, now, keep_backups))
+
+
+def remove_row(paths: Paths, day: dt.date, time: str | None, now: dt.datetime, *, keep_backups: int = 20) -> BodyRow:
+    """Remove one weigh-in (after a local backup). Without ``time``: the day's weigh-in without a time, else the
+    day's only weigh-in; several candidates are an error that lists their times."""
+    t = parse_time(time)
+    with _locked(paths) as path:
+        log = _load_for_write(paths, now.astimezone().date())
+        same_day = [r for r in log.rows if r.date == day]
+        if t is not None:
+            match = [r for r in same_day if r.time == t]
+        else:
+            match = [r for r in same_day if not r.time] or same_day
+        if not match:
+            raise BodyLogError(f"no weigh-in on {day.isoformat()}" + (f" at {t}" if t else ""))
+        if len(match) > 1:
+            times = ", ".join(r.time or "no time" for r in match)
+            raise BodyLogError(f"{len(match)} weigh-ins on {day.isoformat()} ({times}): give the time")
+        log.rows.remove(match[0])
+        _save(paths, path, log, now, keep_backups)
+        return match[0]
+
+
+def restore(paths: Paths, name: str | None, now: dt.datetime, *, keep_backups: int = 20) -> tuple[Path, BodyLog]:
+    """Put a local backup back in place of the log (the newest one without ``name``). The current file, if any, is
+    kept as a backup too, so a restore can itself be undone. Returns the backup used and the restored log."""
+    backups = list_backups(paths)
+    if not backups:
+        raise BodyLogError(f"there is no backup of {BODY_LOG_FILE} on this machine ({paths.backups_dir})")
+    wanted = backups if name is None else [p for p in backups if p.name == Path(name).name]
+    if not wanted:
+        raise BodyLogError(f"no backup named {Path(str(name)).name}: see `garmin-coach body restore --list`")
+    src = wanted[-1]
+    try:
+        text = src.read_bytes().decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise BodyLogError(f"{src.name} cannot be read ({type(exc).__name__})") from None
+    restored = parse_text(text, now.astimezone().date())
+    if restored.unreadable:
+        raise BodyLogError(f"{src.name} cannot be used ({restored.unreadable})")
+    with _locked(paths) as path:
+        if path.exists() and path.read_bytes() == text.encode("utf-8"):
+            return src, restored  # already in place
+        _write_with_backups(paths, path, text, now, keep_backups)  # src was read before the rotation could drop it
+    return src, restored
+
+
+def summary(log: BodyLog, today: dt.date) -> dict[str, Any]:
+    """The ``body_log`` block of ``status --json`` / ``get_sync_status`` and the doctor line."""
+    last = log.last()
+    out: dict[str, Any] = {"file": BODY_LOG_FILE, "exists": log.exists, "rows": len(log.rows)}
+    if last is not None:
+        out["first"] = log.rows[0].date.isoformat()
+        out["last"] = {k: v for k, v in last.as_dict().items() if k in ("date", "time", "weight_kg", "source")}
+        out["days_since_last"] = (today - last.date).days
+    if log.problems:
+        out["problems"] = log.problems
+    return out
+
+
+# -- imports (§3) -------------------------------------------------------------------------------------------------
+@dataclass
+class ImportFile:
+    kind: str  # "body-log" | "withings-export" | "garmin"
+    rows: list[BodyRow]
+    invalid: list[str] = field(default_factory=list)  # "riga N non valida (...)", every one of them
+
+
+# Withings' weight export (`weight.csv` of the account data export): column names in the account's language, each
+# measure with its unit in parentheses. Italian and English are recognised by name, any language by position.
+_WITHINGS_NAMES = {
+    "date": ("data", "date"),
+    "weight_kg": ("peso", "weight"),
+    "fat_mass_kg": ("massa grassa", "fat mass"),
+    "bone_mass_kg": ("massa ossea", "bone mass"),
+    "muscle_mass_kg": ("massa muscolare", "muscle mass"),
+    "hydration_kg": ("idratazione", "hydration"),
+    "note": ("commenti", "comments"),
+}
+_WITHINGS_ORDER = ("date", "weight_kg", "fat_mass_kg", "bone_mass_kg", "muscle_mass_kg", "hydration_kg", "note")
+_UNIT = re.compile(r"\(\s*([^)]*?)\s*\)\s*$")
+
+
+def _withings_columns(header: list[str]) -> dict[str, int] | None:
+    """Column -> index for a Withings weight export, or None when the header is not one. A unit other than kg
+    raises ``BodyLogError``: pounds or stones are never guessed."""
+    units = [(m.group(1).lower() if (m := _UNIT.search(h)) else None) for h in header]
+    other = sorted({u for u in units if u and u != "kg"})
+    if other:
+        raise BodyLogError(f"the export uses the unit {other[0]!r}: set kilograms in the Withings app, export again")
+    names = [_UNIT.sub("", h).strip().lower() for h in header]
+    cols = {key: names.index(n) for key, opts in _WITHINGS_NAMES.items() for n in opts if n in names}
+    if "date" in cols and "weight_kg" in cols and units[cols["weight_kg"]] == "kg":
+        return cols
+    if len(header) == len(_WITHINGS_ORDER) and all(units[i] == "kg" for i in range(1, 6)):
+        return dict(zip(_WITHINGS_ORDER, range(len(header)), strict=True))  # same layout, another language
+    return None
+
+
+def _withings_rows(records: list[list[str]], start: int, cols: dict[str, int], today: dt.date | None) -> ImportFile:
+    out = ImportFile("withings-export", [])
+
+    def get(rec: list[str], key: str) -> str:
+        i = cols.get(key)
+        return rec[i].strip() if i is not None and i < len(rec) else ""
+
+    for i in range(start + 1, len(records)):
+        rec = records[i]
+        if not any(c.strip() for c in rec):
+            continue
+        stamp = get(rec, "date")
+        day, _, clock = stamp.partition(" ")
+        try:
+            values: dict[str, Any] = {
+                "date": day, "time": None if clock.strip() in ("", "00:00", "00:00:00") else clock,
+                "weight_kg": get(rec, "weight_kg"), "fat_mass_kg": get(rec, "fat_mass_kg"),
+                "bone_mass_kg": get(rec, "bone_mass_kg"), "muscle_mass_kg": get(rec, "muscle_mass_kg"),
+                "note": get(rec, "note"), "source": "withings-export",
+            }
+            hydration = get(rec, "hydration_kg").replace(",", ".")
+            if hydration:
+                weight = parse_number("weight_kg", values["weight_kg"])
+                try:
+                    h = float(hydration)
+                except ValueError:
+                    raise BodyError("hydration", f"must be a number, got {hydration!r}") from None
+                if weight:
+                    values["water_pct"] = h / weight * 100  # Withings gives water in kg, the log keeps a percentage
+            out.rows.append(make_row(values, today))
+        except BodyError as exc:
+            out.invalid.append(f"riga {i + 1} non valida ({exc.field}: {exc.reason})")
+    return out
+
+
+def read_import(path: Path, today: dt.date | None = None) -> ImportFile:
+    """Read a file to import: the log's own format (a copy, a conflict copy, a spreadsheet with the log's column
+    names) or Withings' weight export. Raises ``BodyLogError`` for anything else."""
+    try:
+        text = path.read_bytes().decode("utf-8-sig")
+    except OSError as exc:
+        raise BodyLogError(f"{path} cannot be read ({type(exc).__name__})") from None
+    except UnicodeDecodeError:
+        raise BodyLogError(f"{path} is not UTF-8 text") from None
+    first = next((ln for ln in text.splitlines() if ln.strip()), "")
+    delim = ";" if first.count(";") > first.count(",") else ","
+    try:
+        records = list(csv.reader(io.StringIO(text, newline=""), delimiter=delim))
+    except csv.Error as exc:
+        raise BodyLogError(f"{path.name} is not a valid CSV file ({exc})") from None
+    start = next((i for i, rec in enumerate(records) if any(c.strip() for c in rec)), None)
+    if start is None:
+        return ImportFile("body-log", [])
+    header = [c.strip() for c in records[start]]
+    lowered = [h.lower() for h in header]
+    if "date" in lowered and "weight_kg" in lowered:
+        log = parse_text(text, today)
+        if log.unreadable:
+            raise BodyLogError(f"{path.name} cannot be used ({log.unreadable})")
+        return ImportFile("body-log", log.rows, list(log.invalid))
+    cols = _withings_columns(header)
+    if cols is None:
+        raise BodyLogError(f"{path.name} is neither a body log (columns date, weight_kg, ...) nor Withings' weight "
+                           f"export (weight.csv); its header is: {','.join(header)[:120]}")
+    return _withings_rows(records, start, cols, today)
+
+
+def from_garmin(conn: sqlite3.Connection, log: BodyLog, today: dt.date | None = None) -> ImportFile:
+    """The weigh-ins of the cache's ``weight`` table (what Garmin returned) for the days that have no row in
+    ``log``. Grams become kilograms; Garmin's GMT timestamp becomes this machine's local time."""
+    have = {r.date for r in log.rows}
+    out = ImportFile("garmin", [])
+    for n, r in enumerate(conn.execute("SELECT * FROM weight WHERE date IS NOT NULL ORDER BY ts_gmt"), start=1):
+        try:
+            day = dt.date.fromisoformat(r["date"])
+        except ValueError:
+            continue
+        if day in have:
+            continue
+        time = None
+        try:
+            stamp = dt.datetime.fromisoformat(r["ts_gmt"])
+            local = (stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.UTC)).astimezone()
+            time = local.strftime("%H:%M") if local.date() == day else None
+        except (TypeError, ValueError):
+            pass
+        try:
+            out.rows.append(make_row({
+                "date": day, "time": time, "weight_kg": None if r["weight_g"] is None else r["weight_g"] / 1000,
+                "bmi": r["bmi"], "fat_pct": r["body_fat_pct"],
+                "muscle_mass_kg": None if r["muscle_mass_g"] is None else r["muscle_mass_g"] / 1000,
+                "water_pct": r["body_water_pct"], "source": "garmin",
+            }, today))
+        except BodyError as exc:
+            out.invalid.append(f"pesata Garmin {n} del {day.isoformat()} non valida ({exc.field}: {exc.reason})")
+    return out

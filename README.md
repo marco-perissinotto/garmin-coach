@@ -140,6 +140,7 @@ Vanno nella cartella `<dati>/config/`. I modelli sono in [config/](config/):
 | `history.md` | La storia atletica che Garmin non può sapere: infortuni, cosa ha funzionato, gare passate |
 | `coach-notes.md` | Le regole di coaching concordate, una riga per regola con la data |
 | `coaching-state.yaml` | Opzionale, lo scrive il coach: lo stato attuale (sintomi riferiti, piano dei prossimi giorni con le condizioni che lo cambiano, decisioni aperte e prese). Si sovrascrive, non è un diario; si può correggere a mano |
+| `body-log.csv` | Opzionale: lo storico delle pesate (peso, grasso, muscolo, ossa, acqua e le altre misure della bilancia), una riga per pesata. Si riempie con `garmin-coach body add` o `body import` (per esempio l'export di Withings); si apre e si corregge anche con un foglio di calcolo. Prima di ogni riscrittura ne resta una copia in `<dati>/backups/` |
 | `settings.yaml` | Opzionale: scadenze della cache, ritmo delle chiamate, giorni di storico da caricare, file FIT (blocco `fit:`, vedi [config/settings.example.yaml](config/settings.example.yaml)) |
 
 Questa cartella è l'unica cosa da tenere allineata tra un computer e l'altro: ogni computer tiene la propria cache
@@ -198,6 +199,7 @@ Cosa sapere:
 | `garmin-coach normalize --all` | Ricostruisce le tabelle dai dati grezzi salvati, senza contattare Garmin |
 | `garmin-coach status [--watch] [--json]` | Età della cache per livello, storico caricato?, lavoro in corso con avanzamento e stima di fine, quante attività hanno il FIT |
 | `garmin-coach jobs list \| show <id> \| cancel <id> \| prune` | Storico e controllo dei lavori di sincronizzazione |
+| `garmin-coach body show \| add \| import \| remove \| restore` | Lo storico delle pesate (`body-log.csv`): mostrarlo, aggiungere una pesata, importare un file (l'export di Withings `weight.csv`, una copia del registro, oppure `--from-garmin` per le pesate già nella cache), togliere una pesata, rimettere una copia di sicurezza. Ripetere un import non crea doppioni; `--dry-run` mostra cosa cambierebbe |
 | `garmin-coach profile show \| link <cartella> \| unlink` | Dove stanno i file personali; `link` li sposta in una cartella condivisa tra i tuoi computer, `unlink` torna a quelli locali ([Usare due computer](#usare-due-computer)) |
 | `garmin-coach context show [daily\|weekly\|events\|athlete\|recent\|instructions] [--offline]` | Stampa un pack pronto da incollare in una chat; senza `--offline` aggiorna prima i dati che servono |
 | `garmin-coach context build [--offline]` | Ricalcola le metriche e riscrive tutti i pack in `<dati>/context/` |

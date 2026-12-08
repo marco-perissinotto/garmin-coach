@@ -186,13 +186,25 @@ def test_same_key_completes_and_corrects_the_stored_row(paths: Paths, clock: Fak
 
 
 def test_the_same_weigh_in_under_another_key_is_merged(paths: Paths, clock: FakeClock) -> None:
-    _add(paths, clock, _row(time="07:13", weight_kg=70.40))
-    res = _add(paths, clock, _row(time="07:12", weight_kg=70.43, muscle_mass_kg=56.9)).results[0]
+    _add(paths, clock, _row(time="07:13", weight_kg=70.40, source="withings"))  # read from the website in the chat
+    res = _add(paths, clock, _row(time="07:12", weight_kg=70.43, muscle_mass_kg=56.9,
+                                  source="withings-export")).results[0]  # the same reading in the export
     assert res.status == "updated" and res.row.time == "07:12"  # the earlier time is kept
     assert res.changes["time"] == ["07:13", "07:12"] and res.changes["weight_kg"] == [70.4, 70.43]
     res = _add(paths, clock, _row(weight_kg=70.45)).results[0]  # dictated without a time: the same weigh-in
-    assert res.status == "updated" and res.row.time == "07:12" and res.changes == {"weight_kg": [70.43, 70.45]}
+    assert res.status == "updated" and res.row.time == "07:12"
+    assert res.changes == {"weight_kg": [70.43, 70.45], "source": ["withings-export", "manual"]}
     assert len(load_body_log(paths).rows) == 1
+
+
+def test_two_readings_of_one_source_minutes_apart_stay_two(paths: Paths, clock: FakeClock) -> None:
+    """The owner's export: two weigh-ins 93 seconds apart, 0.03 kg apart. Re-importing must change nothing."""
+    pair = [_row(time="16:29", weight_kg=69.22, fat_mass_kg=13.15, source="withings-export"),
+            _row(time="16:27", weight_kg=69.19, source="withings-export")]
+    assert _add(paths, clock, *pair).counts()["added"] == 2
+    for _ in range(2):
+        assert _add(paths, clock, *pair).counts() == {"added": 0, "updated": 0, "unchanged": 2}
+    assert [(r.time, r.weight_kg) for r in load_body_log(paths).rows] == [("16:27", 69.19), ("16:29", 69.22)]
 
 
 def test_two_real_weigh_ins_of_one_day_stay_apart(paths: Paths, clock: FakeClock) -> None:
@@ -211,17 +223,29 @@ def test_replay_is_idempotent_and_does_not_touch_the_file(paths: Paths, clock: F
     res = _add(paths, clock, *history)
     assert res.counts() == {"added": 0, "updated": 0, "unchanged": 14} and not res.written
     assert _file(paths).read_bytes() == before and _file(paths).stat().st_mtime_ns == mtime
-    assert not paths.backups_dir.exists()  # the first write had no previous file, the second wrote nothing
+    assert len(body.list_backups(paths)) == 1  # the copy of the first write; the replay wrote nothing
 
 
 # -- 5. writing -------------------------------------------------------------------------------------------------------
-def test_atomic_write_with_a_local_backup_of_the_previous_file(paths: Paths, clock: FakeClock) -> None:
-    _add(paths, clock, _row())
-    first = _file(paths).read_bytes()
-    res = _add(paths, clock, _row(date="2026-10-21"))
-    assert res.backup is not None and res.backup.parent == paths.backups_dir
-    assert res.backup.name.startswith("body-log.bak-") and res.backup.read_bytes() == first
+def test_atomic_write_keeps_a_local_copy_of_every_version(paths: Paths, clock: FakeClock) -> None:
+    first = _add(paths, clock, _row())
+    assert first.backup is not None and first.backup.parent == paths.backups_dir
+    assert first.backup.name.startswith("body-log.bak-") and first.backup.read_bytes() == _file(paths).read_bytes()
+    old = _file(paths).read_bytes()
+    second = _add(paths, clock, _row(date="2026-10-21"))
+    assert second.backup is not None and second.backup.read_bytes() == _file(paths).read_bytes()
+    assert [p.read_bytes() for p in body.list_backups(paths)] == [old, _file(paths).read_bytes()]
     assert not list(paths.config_dir.glob("*.tmp")) and not (paths.config_dir / "backups").exists()
+
+
+def test_a_version_written_elsewhere_is_backed_up_before_it_is_replaced(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row())
+    with _file(paths).open("a", encoding="utf-8", newline="\n") as fh:  # a hand edit, or the other machine
+        fh.write("2026-10-22,,70.1,,,,,,,,,,manual,a mano\n")
+    edited = _file(paths).read_bytes()
+    _add(paths, clock, _row(date="2026-10-23"))
+    assert [p.read_bytes() for p in body.list_backups(paths)][1] == edited
+    assert len(body.list_backups(paths)) == 3
 
 
 def test_backups_rotate(paths: Paths, clock: FakeClock) -> None:
@@ -229,8 +253,8 @@ def test_backups_rotate(paths: Paths, clock: FakeClock) -> None:
         add_rows(paths, [_row(date=f"2026-10-{d:02d}")], clock(), keep_backups=3)  # same second: numbered names
     names = [p.name for p in body.list_backups(paths)]
     stamp = clock().astimezone().strftime("%Y%m%d-%H%M%S")
-    assert names == [f"body-log.bak-{stamp}-{n}.csv" for n in (4, 5, 6)]  # 6 backups made, the newest 3 kept
-    assert body.list_backups(paths)[-1].read_text(encoding="utf-8").count("\n") == 7  # header + 6 rows
+    assert names == [f"body-log.bak-{stamp}-{n}.csv" for n in (5, 6, 7)]  # 7 copies made, the newest 3 kept
+    assert body.list_backups(paths)[-1].read_bytes() == _file(paths).read_bytes()  # the newest = the log
     add_rows(paths, [_row(date="2026-10-09")], clock(), keep_backups=0)
     assert len(body.list_backups(paths)) == 3
 

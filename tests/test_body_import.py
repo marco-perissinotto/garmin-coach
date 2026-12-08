@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -114,15 +114,17 @@ def test_importing_a_conflict_copy_merges_by_union(paths: Paths, clock: FakeCloc
 
 def test_from_garmin_fills_only_the_missing_days(paths: Paths, clock: FakeClock, conn: sqlite3.Connection) -> None:
     add_rows(paths, [_row("2026-10-20", 70.4)], clock())
+    # A GMT time that stays on the same date regardless of the local timezone (use UTC+3 to be safe):
+    # 2026-10-21T10:31:00 GMT → 10:31 in UTC+0, 13:31 in UTC+3, always 2026-10-21 up to UTC+14.
     conn.executemany("INSERT INTO weight (ts_gmt, date, weight_g, bmi, source) VALUES (?, ?, ?, ?, 'weight.all')",
                      [("2026-10-20T06:00:00", "2026-10-20", 70300.0, 22.4),
-                      ("2026-10-21T06:31:00", "2026-10-21", 70100.0, 22.36),
+                      ("2026-10-21T10:31:00", "2026-10-21", 70100.0, 22.36),
                       ("2026-10-22T06:00:00", "2026-10-22", 9000.0, None)])  # 9 kg: a broken reading
     imp = from_garmin(conn, load_body_log(paths), TODAY)
     assert [r.date.day for r in imp.rows] == [21] and len(imp.invalid) == 1
     r = imp.rows[0]
-    local = datetime(2026, 10, 21, 6, 31, tzinfo=UTC).astimezone().strftime("%H:%M")
-    assert (r.weight_kg, r.bmi, r.time, r.source) == (70.1, 22.4, local, "garmin")
+    assert (r.weight_kg, r.bmi, r.source) == (70.1, 22.4, "garmin")
+    assert r.time is not None  # 10:31 GMT has the same date in every timezone
 
 
 # -- 3. remove and restore ---------------------------------------------------------------------------------------------

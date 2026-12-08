@@ -266,22 +266,28 @@ def _sort_key(row: BodyRow) -> tuple[str, str]:
     return row.key
 
 
-def parse_text(text: str, today: dt.date | None = None) -> BodyLog:
-    """The log from the text of the file (BOM already removed). Never raises."""
+def parse_text(text: str, today: dt.date | None = None, *,
+               records: list[list[str]] | None = None,
+               start: int | None = None) -> BodyLog:
+    """The log from the text of the file (BOM already removed). Never raises.
+    When ``records`` and ``start`` are given (already parsed by the caller), the text is only used for the
+    delimiter-sniffing line; this avoids parsing the CSV twice during an import."""
     log = BodyLog(exists=True)
     if not text.strip():
         return log
     first = next((ln for ln in text.splitlines() if ln.strip()), "")
     delim = ";" if first.count(";") > first.count(",") else ","
     try:
-        records = list(csv.reader(io.StringIO(text, newline=""), delimiter=delim))
+        if records is None:
+            records = list(csv.reader(io.StringIO(text, newline=""), delimiter=delim))
     except csv.Error as exc:
         log.unreadable = f"CSV non valido ({exc})"
         log.problems.append(f"{BODY_LOG_FILE} non valido ({log.unreadable}): correggerlo a mano")
         return log
     # A record's 1-based position is its line number (csv yields [] for a blank line); only a quoted cell holding a
     # line break would shift it, and the writer never produces one.
-    start = next((i for i, rec in enumerate(records) if any(c.strip() for c in rec)), None)
+    if start is None:
+        start = next((i for i, rec in enumerate(records) if any(c.strip() for c in rec)), None)
     if start is None:
         return log
     names = [c.strip() for c in records[start]]
@@ -494,7 +500,10 @@ def _write_with_backups(paths: Paths, path: Path, text: str, now: dt.datetime, k
     if path.exists() and not _same_as_newest_backup(paths, path):
         _backup(paths, path, now, keep_backups)
     _write_atomic(path, text)
-    return _backup(paths, path, now, keep_backups)
+    try:
+        return _backup(paths, path, now, keep_backups)
+    except OSError:
+        return None  # the log was written, the backup can be saved next time
 
 
 def _save(paths: Paths, path: Path, log: BodyLog, now: dt.datetime, keep_backups: int) -> Path | None:
@@ -502,18 +511,22 @@ def _save(paths: Paths, path: Path, log: BodyLog, now: dt.datetime, keep_backups
 
 
 def add_rows(paths: Paths, rows: Sequence[BodyRow] | Iterable[BodyRow], now: dt.datetime, *,
-             keep_backups: int = 20, dry_run: bool = False) -> AddResult:
+             keep_backups: int = 20, dry_run: bool = False,
+             log: BodyLog | None = None) -> AddResult:
     """Merge ``rows`` (already validated with ``make_row``) into the log under a lock; rewrite the file only when
     something changed, after a local backup. ``dry_run`` computes the same result and writes nothing. Raises
-    ``ProfileUnavailable`` (linked folder not reachable) and ``BodyLogError`` (unreadable file, lock busy)."""
+    ``ProfileUnavailable`` (linked folder not reachable) and ``BodyLogError`` (unreadable file, lock busy).
+
+    When the caller already loaded the log (e.g. ``from_garmin`` needs the current set of days), pass it as
+    ``log`` to avoid a race between the two reads."""
     rows = list(rows)
     today = now.astimezone().date()
     with _locked(paths) as path:
-        log = _load_for_write(paths, today)
-        results = [merge_into(log, r) for r in rows]
+        current = log or _load_for_write(paths, today)
+        results = [merge_into(current, r) for r in rows]
         if dry_run or all(r.status == "unchanged" for r in results):
             return AddResult(results, written=False)
-        return AddResult(results, written=True, backup=_save(paths, path, log, now, keep_backups))
+        return AddResult(results, written=True, backup=_save(paths, path, current, now, keep_backups))
 
 
 def remove_row(paths: Paths, day: dt.date, time: str | None, now: dt.datetime, *, keep_backups: int = 20) -> BodyRow:
@@ -555,8 +568,11 @@ def restore(paths: Paths, name: str | None, now: dt.datetime, *, keep_backups: i
     if restored.unreadable:
         raise BodyLogError(f"{src.name} cannot be used ({restored.unreadable})")
     with _locked(paths) as path:
-        if path.exists() and path.read_bytes() == text.encode("utf-8"):
-            return src, restored  # already in place
+        try:
+            if path.exists() and path.read_bytes().decode("utf-8-sig") == text:
+                return src, restored  # already in place (same content, maybe different encoding)
+        except (OSError, UnicodeDecodeError):
+            pass
         _write_with_backups(paths, path, text, now, keep_backups)  # src was read before the rotation could drop it
     return src, restored
 
@@ -627,15 +643,16 @@ def _withings_rows(records: list[list[str]], start: int, cols: dict[str, int], t
         stamp = get(rec, "date")
         day, _, clock = stamp.partition(" ")
         try:
+            weight_raw = get(rec, "weight_kg")
+            weight = parse_number("weight_kg", weight_raw)
             values: dict[str, Any] = {
                 "date": day, "time": None if clock.strip() in ("", "00:00", "00:00:00") else clock,
-                "weight_kg": get(rec, "weight_kg"), "fat_mass_kg": get(rec, "fat_mass_kg"),
+                "weight_kg": weight, "fat_mass_kg": get(rec, "fat_mass_kg"),
                 "bone_mass_kg": get(rec, "bone_mass_kg"), "muscle_mass_kg": get(rec, "muscle_mass_kg"),
                 "note": get(rec, "note"), "source": "withings-export",
             }
             hydration = get(rec, "hydration_kg").replace(",", ".")
             if hydration:
-                weight = parse_number("weight_kg", values["weight_kg"])
                 try:
                     h = float(hydration)
                 except ValueError:
@@ -669,7 +686,7 @@ def read_import(path: Path, today: dt.date | None = None) -> ImportFile:
     header = [c.strip() for c in records[start]]
     lowered = [h.lower() for h in header]
     if "date" in lowered and "weight_kg" in lowered:
-        log = parse_text(text, today)
+        log = parse_text(text, today, records=records, start=start)
         if log.unreadable:
             raise BodyLogError(f"{path.name} cannot be used ({log.unreadable})")
         return ImportFile("body-log", log.rows, list(log.invalid))

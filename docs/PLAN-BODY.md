@@ -48,6 +48,18 @@
 - Any Withings API client, any upload to Garmin by program, any scheduler.
 - Segmental composition and the advanced Withings metrics (the Body Fit does not produce them).
 
+### 1.4 Risks the owner accepts
+- **Numbers read off a web page by a model can be wrong** (a misread digit, a changed page layout). Bounded by the
+  ranges of §2.1, the outlier guard of §5, the visible old → new report of every overwrite (§2.3) and the fact that
+  the file can be corrected by hand. Not eliminated.
+- **Withings' terms of use may restrict automated access to its website.** The program does not access it; the
+  owner's assistant does, in the owner's session, at the owner's request. It is the owner's decision. The fallback
+  that needs no automation is Withings' own data export
+  (<https://support.withings.com/hc/en-us/articles/201491377>), imported with `body import` (§3), or dictating the
+  weigh-in in the chat.
+- **Health data in a cloud-drive folder.** Same exception as the coaching state (D-085): a personal account, never a
+  work one. The local backups stay in the app data directory.
+
 ---
 
 ## 2. The file
@@ -101,7 +113,10 @@ A weigh-in is identified by `(date, time)`, `time` possibly empty. Adding a row 
    The merged row keeps the non-empty time (the earlier one when both exist).
 3. Otherwise → a new row.
 
-The result of an add is reported per row as `added`, `updated` (something changed) or `unchanged`. Adding is
+The result of an add is reported per row as `added`, `updated` (something changed) or `unchanged`. **An `updated`
+row lists every value it replaced** (`changes: {"weight_kg": [74.2, 72.4]}`, old then new), so an overwrite is never
+silent: a same-key row with a different weight is treated as a correction (a re-read, or "it was 72.4, not 74.2"),
+and the caller sees it. Two real weigh-ins of the same day must therefore carry their times. Adding is
 therefore idempotent: replaying the same history twice changes nothing, and a later reading that carries more
 measures completes the earlier one.
 
@@ -109,8 +124,9 @@ measures completes the earlier one.
 One function, `body.add_rows(paths, rows, now) -> AddResult`, used by the tool, the CLI and the importer:
 - take a `filelock` lock on `<app data>/body-log.lock` (app data, not the shared folder), re-read the file, merge;
 - when nothing changed, do not touch the file;
-- otherwise copy the current file to `<app data>/backups/body-log-<YYYYMMDD-HHMMSS>.csv` (local; keep the newest
-  `body.backups`, default 20), then write `body-log.csv.tmp` next to the target and `os.replace` it (same pattern
+- otherwise copy the current file to `<app data>/backups/body-log.bak-<YYYYMMDD-HHMMSS>.csv` (local; keep the
+  newest `body.backups`, default 20; the `.bak-` form is the one `profile.unlink` already uses and can never be
+  taken for a sync conflict copy), then write `body-log.csv.tmp` next to the target and `os.replace` it (same pattern
   and same caveat as `state.save_state`, D-088);
 - the folder comes from `Paths.writable_config_dir()`: a linked folder that is not reachable raises
   `ProfileUnavailable` and nothing is written (D-087).
@@ -130,7 +146,7 @@ of them are idempotent and can be combined.
 | The other machine | nothing to do: the file arrives with the shared profile folder | everything |
 | A sync conflict copy, an old copy, a local backup | `garmin-coach body import <file>` (the file is in the log's own format) or `garmin-coach body restore [--list] [NAME]` | everything |
 | Withings, whole history, through the assistant | the assistant reads the measurement history on the Withings website and replays it with `log_weigh_ins` in batches (§7) | what the website shows |
-| Withings' account export | `garmin-coach body import <weight.csv>` | **to verify** on a real export (§10 Q2) |
+| Withings' account export (free; reported to carry weight, fat mass, bone mass, muscle mass, hydration) | `garmin-coach body import <weight.csv>` | exact header **to verify** on a real export (§10 Q2) |
 | Garmin | `garmin-coach body import --from-garmin`: copies the rows of the cache's `weight` table for days that have no log row (`source = garmin`) | weight; composition only if Garmin has it |
 | A spreadsheet of the owner | `garmin-coach body import <file.csv>` with the log's column names | whatever columns it has |
 
@@ -146,7 +162,8 @@ The import is all-or-nothing for the file: a file with invalid rows is refused u
 
 | File | Content |
 |---|---|
-| `src/garmin_coach/body.py` (new) | Pure module, no MCP or network imports, in the style of `state.py`: the row model (pydantic), `load_body_log(paths) -> BodyLog` (rows, problems, kept-verbatim lines, extra columns), `add_rows`, `remove_row`, backups, the two import parsers, `weigh_ins(conn, paths, inputs, start, end)` (the single accessor of §6) |
+| `src/garmin_coach/body.py` (new) | Pure module, no MCP or network imports, in the style of `state.py`: the row model (pydantic), `load_body_log(paths) -> BodyLog` (rows, problems, kept-verbatim lines, extra columns), `add_rows`, `remove_row`, backups, the two import parsers, `weigh_ins(conn, inputs, start, end)` (the single accessor of §6) |
+| `athlete.py` | `load_inputs` also loads the body log, **once**, into `Inputs.body` and appends its problems to `Inputs.problems`; every consumer reads it from the `Inputs` it already has (builder, dashboard `Ctx.inputs`, tools) and never parses the file again |
 | `src/garmin_coach/metrics/body.py` (new) | Pure functions over a list of rows (§5) |
 | `settings.py` | `BODY_LOG_FILE = "body-log.csv"` in `PROFILE_FILES`; `BodySettings` (`morning_window`, `outlier_pct`, `backups`, `max_entries_per_call`) under `Settings.body` |
 | `cli.py` | `body` sub-application: `show [--days N] [--json]`, `add DATE WEIGHT [--time … --fat-pct … …]`, `import`, `remove`, `restore`, later `export-fit` |
@@ -201,10 +218,16 @@ Every threshold is a named constant with a test that raises the flag and one tha
 
 ## 6. Consumers
 
-**One accessor.** `body.weigh_ins(conn, paths, inputs, start, end)` returns `(rows, source)`:
-`"body-log"` when the log has at least one valid row (whatever the requested range); else `"garmin"` with the rows
-of the `weight` table; else `"athlete.yaml"` with the manual weight; else nothing. Every consumer below uses it;
-none queries the `weight` table directly any more (`builder._athlete`, `tools.get_weight`, `dashboard.data.health`).
+**One accessor.** `body.weigh_ins(conn, inputs, start, end)` returns `(rows, source)`:
+`"body-log"` when `inputs.body` has at least one valid row (whatever the requested range); else `"garmin"` with the
+rows of the `weight` table; else `"athlete.yaml"` with the manual weight; else nothing. Every consumer below uses
+it. Where weight is read today: `builder._athlete` (latest row of the `weight` table, else `athlete.weight_kg`),
+`tools.get_weight` (the `weight` table, with `athlete.yaml` as a note) and `dashboard.data.health` (only
+`inputs.athlete.weight_kg`, never the table). After the change none of the three reads those directly.
+
+**Token budget.** The body section of the brief is capped at 150 tokens. `context.daily_token_budget` goes from
+3 500 to 3 700 (D-062 extended: a full coaching state plus the body block), in `settings.py`,
+`config/settings.example.yaml` and PLAN §11.1.
 
 | Consumer | Change |
 |---|---|
@@ -213,7 +236,7 @@ none queries the `weight` table directly any more (`builder._athlete`, `tools.ge
 | `last-28d.md.j2` | replaces the one-line "Peso" with weekly means (weight, fat %, muscle mass) of the last 4 weeks and the composition comparison |
 | `athlete.md.j2` | the weight in the profile line is the trend weight with its date and source |
 | `get_daily_brief` | the same `body` block as JSON |
-| `get_weight(start, end)` | rows from the accessor with every measure, plus `source` and a `summary` (trend, slope, means); description updated in `server.py` |
+| `get_weight(start, end)` | rows from the accessor with every measure, plus `source` and a `summary` (trend, slope, means); description updated in `server.py`. **When the source is the body log the tool does not go through the freshness gate** (today it requests tiers E and C): no Garmin call, no `freshness` in the answer. The gate is used only when the log is empty and Garmin's weigh-ins are the fallback |
 | `get_sync_status` | `body_log`: rows, first and last date, days since the last weigh-in, problems |
 | `garmin-coach://knowledge/body-log` | the file verbatim, like the other knowledge resources |
 
@@ -229,8 +252,9 @@ Past-date briefs (`get_daily_brief(date=…)`) compute the block "as of" that da
   account).
 - Validation as in §2.1, plus: no future date. **All or nothing**: if any entry is invalid, nothing is written and
   the answer lists each invalid entry (`index`, field, reason) so the model can fix and resend.
-- Answer: `{"added": n, "updated": n, "unchanged": n, "rows": [...the merged rows of this call, at most 20...],
-  "last_weigh_in": {...}, "file": "body-log.csv"}`. No `freshness` (it never touches Garmin). Errors as `{"error":
+- Answer: `{"added": n, "updated": n, "unchanged": n, "rows": [...the merged rows of this call, at most 20, each
+  `updated` one with its `changes` (old, new)...], "last_weigh_in": {...}, "file": "body-log.csv"}`. The skill
+  tells the coach to read back to the athlete any replaced weight. No `freshness` (it never touches Garmin). Errors as `{"error":
   …}` through `_safe`, `ProfileUnavailable` included.
 - Like the other write tools it never raises and never calls Garmin; it takes the same file lock as the CLI.
 
@@ -317,23 +341,32 @@ prints that warning and `--since` defaults to the day after the last Garmin weig
 **Accept:** the five Garmin weigh-ins appear in `get_weight` with correct kilograms; Q1–Q3 are answered in
 DECISIONS.md.
 
-### Phase 7.1 — The log
-`body.py` (model, tolerant load, merge, `add_rows`, `remove_row`, backups, restore), `settings.py`, the `body` CLI
-(`show`, `add`, `import` for the own format and `--from-garmin`, `remove`, `restore`), `doctor`, `status`,
-`config/body-log.example.csv`, `.gitignore` (`body-log.csv`, `body-log*.csv` conflict copies), README table of
-personal files.
+### Phase 7.1a — The log: read, merge, write
+`body.py` (row model, tolerant load of §2.2, merge of §2.3, `add_rows` of §2.4 with lock, local backup and atomic
+write), `settings.py` (`PROFILE_FILES`, `BodySettings`), `athlete.load_inputs` (`Inputs.body`), the CLI commands
+`body show` and `body add`, `config/body-log.example.csv`, `.gitignore` (`body-log.csv` and `body-log*.csv`).
 
 Tests (`tests/test_body.py`): round trip; loading never raises (missing file, empty file, BOM, `;` with decimal
 commas, `DD/MM/YYYY`, shuffled and unknown columns, a broken row kept verbatim on rewrite); every range limit;
-the three merge cases of §2.3 including time-less rows; idempotent replay; all-or-nothing validation; unchanged
-input does not rewrite the file nor create a backup; backup rotation; atomic write leaves no `.tmp`; unreachable
-shared folder refuses the write and creates nothing; `profile link` copies the file and a conflict copy is
-reported; two concurrent `add_rows` (threads) lose no row; the Withings-export parser on a synthetic file (updated
-after Q2).
+the merge cases of §2.3 including time-less rows and the `changes` report; idempotent replay; unchanged input does
+not rewrite the file nor create a backup; atomic write leaves no `.tmp`; unreachable shared folder refuses the
+write and creates nothing; `profile link` copies the file and a conflict copy is reported, a `.bak-` backup is not;
+two concurrent `add_rows` (threads) lose no row.
 
 **Accept:** `garmin-coach body add 2026-12-08 72.4 --time 07:12 --fat-pct 12.1` then `body show` prints the row;
-running it twice reports `unchanged`; `body import` of the same file twice adds nothing the second time; deleting
-`body-log.csv` and running `body restore` brings it back; `git status` stays clean; ruff, mypy and pytest green.
+running it twice reports `unchanged`; `git status` stays clean; ruff, mypy and pytest green.
+
+### Phase 7.1b — The log: import, restore, housekeeping
+`body import` (own format, Withings export, `--from-garmin`, `--dry-run`, `--skip-invalid`), `body remove`,
+`body restore`, backup rotation, the `doctor` check and the `status` block, the README table of personal files.
+
+Tests: all-or-nothing import; the Withings-export parser on a synthetic file (updated after Q2) and the refusal of
+`lb` / `st` headers; import of a conflict copy merges by union; `--from-garmin` fills only days without a log row;
+backup rotation keeps the newest N; `restore` of a named and of the latest backup; `doctor` and `status` with no
+file, a valid file and a file with problems.
+
+**Accept:** `body import` of the same file twice adds nothing the second time; deleting `body-log.csv` and running
+`body restore` brings it back; `doctor` reports rows, first and last date.
 
 ### Phase 7.2 — Metrics and packs
 `metrics/body.py`, the accessor, `ContextPack.body`, the three templates, `get_weight`, `get_daily_brief`,

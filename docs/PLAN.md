@@ -868,6 +868,12 @@ decisions:
 - Small local dashboard (Streamlit or a static HTML page generated from `context.json`) — matches the original folder name "custom-garmin-dashboard" but is not needed for the coaching goal.
   **Done 2026-11-13** as a static page built from the cache, with rule-based findings (`docs/DASHBOARD.md`, D-093).
 
+### Phase 7 — Body log (weight and body composition)
+The owner's weigh-ins come from a Withings scale whose free API is not available to this account, and the Personal
+API cannot write to Garmin. They are kept in `body-log.csv` in the profile folder, recorded from the chat or
+imported, and used by the packs, the tools and the dashboard. **Planned 2026-12-08, not started:** design and
+phases 7.0–7.5 in [PLAN-BODY.md](PLAN-BODY.md).
+
 ---
 
 ## 13. Testing strategy

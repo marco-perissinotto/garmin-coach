@@ -1,0 +1,386 @@
+# Body log — design and work plan (Phase 7)
+
+> **Audience:** the implementing model and the project owner. Same conventions as [PLAN.md](PLAN.md): follow the
+> phases in order, finish each phase's acceptance criteria before the next, respect the hard rules of PLAN §0.
+> This document guides the implementation and is **removed when the work is done**: the lasting content moves to
+> `docs/BODY.md` (schema and rules), `docs/METRICS.md` (formulas) and `docs/DECISIONS.md` (the entries of §12), as
+> was done for the FIT and coaching-state designs.
+>
+> **Goal in one sentence:** give the coach the owner's weight and body-composition history, kept in one text file of
+> the profile folder (so both machines share it), filled by the assistant or by an import, and used by the packs,
+> the tools and the dashboard, with no new network call from garmin-coach.
+
+---
+
+## 1. Why this shape
+
+### 1.1 Facts (2026-12-08)
+- The owner weighs on a Withings Body Fit scale. The Garmin account holds almost no weigh-ins (five, weight only,
+  entered through the Garmin Connect website on 2026-12-08).
+- **Withings' free API is not available to the owner**: accounts created after 2026-10-12 need a paid Withings+
+  subscription to share data with free-plan applications, and the owner's account dates from 2026-12-07. The
+  sibling project `withings-coach` (an API client with its own cache) is therefore suspended.
+- **Garmin cannot be the store through garmin-coach**: the Personal API is read-only (26 `GET` endpoints, no
+  upload). Writing weigh-ins to Garmin by program needs the unofficial account login, which breaks hard rules 2 and
+  4 of PLAN §0. Rejected.
+- What remains free is the Withings website, which the owner's assistant (Claude with a browser, on the Mac) can
+  read in the owner's logged-in session, and Withings' account data export (a CSV file, **to verify** that it is
+  offered to this account and what its columns are).
+
+### 1.2 Decisions
+1. **One home for body data: `body-log.csv` in the profile folder.** Not Withings (no API, and the owner does not
+   want the archive to depend on reading a website), not Garmin (no write access), not the SQLite cache (it is per
+   machine and rebuilt from Garmin's raw payloads: anything written only there is lost on the other machine and on
+   `normalize --all`).
+2. **No database table and no migration.** The file is small (one row per weigh-in: ten years are under 4 000 rows)
+   and local, so it is parsed when needed, like `athlete.yaml`. There is no second copy to keep in step and nothing
+   to rebuild in the cache. The existing `weight` table keeps holding what Garmin returns, untouched.
+3. **A text file, not FIT files.** A wrong reading can be corrected in an editor; rows are keyed, so two copies of
+   the file (a sync conflict, a backup, an import) merge by union. A FIT weight file can be generated from the log
+   at any time (§9), the reverse is harder.
+4. **garmin-coach never contacts Withings.** No credentials, no HTTP call, no browser automation in the program.
+   Reading the Withings website is something the assistant does with its own browser tool, in the chat; the program
+   only offers a local write tool and an importer. Hard rules 2–6 of PLAN §0 stay as they are.
+5. **One source at a time for weight.** When the log has at least one row, every consumer reads weight from the log
+   and ignores Garmin's weigh-ins and `athlete.yaml`'s manual weight. No merging across sources (§6).
+
+### 1.3 Out of scope
+- Any Withings API client, any upload to Garmin by program, any scheduler.
+- Segmental composition and the advanced Withings metrics (the Body Fit does not produce them).
+
+---
+
+## 2. The file
+
+`body-log.csv` in `Paths.config_dir` (local `<app data>/config/`, or the linked shared folder). Added to
+`settings.PROFILE_FILES`, so `profile link` / `unlink` copy it and `profile.conflict_copies` reports its conflict
+copies. Optional: no file means "no body data yet", never a problem.
+
+### 2.1 Format written by garmin-coach
+UTF-8, LF line endings, comma separator, dot decimals, header on the first line, no comment lines, rows sorted by
+`date`, `time`. Written with the `csv` module (minimal quoting).
+
+| Column | Unit / format | Required | Accepted range | Notes |
+|---|---|---|---|---|
+| `date` | `YYYY-MM-DD`, the local day shown by the scale's account | yes | not in the future | |
+| `time` | `HH:MM`, local wall clock | no | | empty when unknown (a dictated weight) |
+| `weight_kg` | kg | yes | 20–300 | |
+| `fat_pct` | % of body weight | no | 2–70 | |
+| `fat_mass_kg` | kg | no | 0.5–200 | |
+| `muscle_mass_kg` | kg | no | 5–150 | |
+| `bone_mass_kg` | kg | no | 0.5–10 | |
+| `water_pct` | % of body weight | no | 20–85 | |
+| `bmi` | kg/m² | no | 10–70 | |
+| `visceral_fat` | the scale's index | no | 0–60 | |
+| `bmr_kcal` | kcal/day | no | 500–5000 | |
+| `heart_rate_bpm` | bpm | no | 25–220 | standing heart rate |
+| `source` | `withings`, `withings-export`, `manual`, `garmin` | yes | | where the row came from |
+| `note` | free text, at most 120 characters | no | | whitespace-collapsed and passed through `secrets.redact` |
+
+Values are stored **as given**: nothing derived is written. Derived on load: `fat_mass_kg` from `fat_pct` (and the
+reverse) when only one is present, `fat_free_mass_kg = weight − fat mass`. Numbers are written with at most two
+decimals (`weight_kg`, masses), one decimal (percentages, BMI) or none (`bmr_kcal`, `heart_rate_bpm`).
+
+### 2.2 Tolerant reading (the owner may edit the file by hand, or open it in a spreadsheet)
+- Encoding `utf-8-sig` (a BOM is accepted). Delimiter sniffed between `,` and `;`. Decimal comma accepted when the
+  delimiter is `;` or the value is quoted. Dates as `YYYY-MM-DD` or `DD/MM/YYYY`. Times as `HH:MM` or `HH:MM:SS`.
+- Columns are matched by header name, case-insensitive, in any order. **Unknown columns are preserved**: they are
+  read as text and written back unchanged, after the known ones.
+- Loading **never raises**. A row that cannot be parsed, or whose values break a range, is skipped and reported as
+  one problem line (`body-log.csv: riga 12 non valida (weight_kg)`), at most five lines plus a count. Skipped rows
+  are **kept verbatim on rewrite** (appended after the valid rows, in their original order), so a save never
+  deletes what a human typed. A missing file is no data and no problem; an unreachable shared folder is reported
+  once by the existing profile problem (D-087), not again here.
+
+### 2.3 Identity and merge
+A weigh-in is identified by `(date, time)`, `time` possibly empty. Adding a row `n` to the log:
+1. **Same key** → merge into the existing row: each non-empty value of `n` replaces the stored one, empty values of
+   `n` keep the stored ones (`source` and `note` follow the same rule).
+2. **Same weigh-in under another key** → also a merge. This is the case when: the dates are equal, the weights
+   differ by at most 0.05 kg, and either one of the two times is empty or the times differ by at most 2 minutes.
+   The merged row keeps the non-empty time (the earlier one when both exist).
+3. Otherwise → a new row.
+
+The result of an add is reported per row as `added`, `updated` (something changed) or `unchanged`. Adding is
+therefore idempotent: replaying the same history twice changes nothing, and a later reading that carries more
+measures completes the earlier one.
+
+### 2.4 Writing
+One function, `body.add_rows(paths, rows, now) -> AddResult`, used by the tool, the CLI and the importer:
+- take a `filelock` lock on `<app data>/body-log.lock` (app data, not the shared folder), re-read the file, merge;
+- when nothing changed, do not touch the file;
+- otherwise copy the current file to `<app data>/backups/body-log-<YYYYMMDD-HHMMSS>.csv` (local; keep the newest
+  `body.backups`, default 20), then write `body-log.csv.tmp` next to the target and `os.replace` it (same pattern
+  and same caveat as `state.save_state`, D-088);
+- the folder comes from `Paths.writable_config_dir()`: a linked folder that is not reachable raises
+  `ProfileUnavailable` and nothing is written (D-087).
+
+Removing a row is a hand edit, or `garmin-coach body remove DATE [TIME]` (same lock, backup and atomic write). There
+is no MCP tool that deletes.
+
+---
+
+## 3. Rebuilding the log ("backfill")
+
+The log must be recoverable when it is empty, lost or incomplete. Every path below ends in `body.add_rows`, so all
+of them are idempotent and can be combined.
+
+| From | How | Carries |
+|---|---|---|
+| The other machine | nothing to do: the file arrives with the shared profile folder | everything |
+| A sync conflict copy, an old copy, a local backup | `garmin-coach body import <file>` (the file is in the log's own format) or `garmin-coach body restore [--list] [NAME]` | everything |
+| Withings, whole history, through the assistant | the assistant reads the measurement history on the Withings website and replays it with `log_weigh_ins` in batches (§7) | what the website shows |
+| Withings' account export | `garmin-coach body import <weight.csv>` | **to verify** on a real export (§10 Q2) |
+| Garmin | `garmin-coach body import --from-garmin`: copies the rows of the cache's `weight` table for days that have no log row (`source = garmin`) | weight; composition only if Garmin has it |
+| A spreadsheet of the owner | `garmin-coach body import <file.csv>` with the log's column names | whatever columns it has |
+
+`body import` detects the format from the header: the log's own columns, or the Withings export (column names with
+the unit in parentheses, e.g. `Weight (kg)`, `Fat mass (kg)`, `Bone mass (kg)`, `Muscle mass (kg)`,
+`Hydration (kg)`, a `Date` with date and time). A header with a `lb` or `st` unit is refused with a clear message
+rather than guessed. `--dry-run` prints the counts (`added`, `updated`, `unchanged`, `invalid`) and writes nothing.
+The import is all-or-nothing for the file: a file with invalid rows is refused unless `--skip-invalid` is given.
+
+---
+
+## 4. Code layout
+
+| File | Content |
+|---|---|
+| `src/garmin_coach/body.py` (new) | Pure module, no MCP or network imports, in the style of `state.py`: the row model (pydantic), `load_body_log(paths) -> BodyLog` (rows, problems, kept-verbatim lines, extra columns), `add_rows`, `remove_row`, backups, the two import parsers, `weigh_ins(conn, paths, inputs, start, end)` (the single accessor of §6) |
+| `src/garmin_coach/metrics/body.py` (new) | Pure functions over a list of rows (§5) |
+| `settings.py` | `BODY_LOG_FILE = "body-log.csv"` in `PROFILE_FILES`; `BodySettings` (`morning_window`, `outlier_pct`, `backups`, `max_entries_per_call`) under `Settings.body` |
+| `cli.py` | `body` sub-application: `show [--days N] [--json]`, `add DATE WEIGHT [--time … --fat-pct … …]`, `import`, `remove`, `restore`, later `export-fit` |
+| `doctor.py`, `status.py` | one check / one block: absent ("none yet"), or rows, first and last date, problems |
+| `context/builder.py`, templates | §6 |
+| `mcp/tools.py`, `mcp/server.py`, `SKILL.md`, `coach-instructions.md.j2` | §7 |
+| `dashboard/data.py`, `insights.py`, `page.html` | §8 |
+
+Nothing in `store/`, `sync/` or `garmin/` changes: no schema version bump, no new endpoint, no new tier. The body
+log does **not** enter the metrics fingerprint (`builder.METRICS_INPUTS`, D-065): `metrics_daily` does not depend on
+it, and the packs are rendered on demand, so they always read the current file.
+
+---
+
+## 5. Metrics (`metrics/body.py`; formulas go to `docs/METRICS.md`, labelled as heuristics)
+
+**Representative weigh-in of a day.** Among the day's rows: the earliest with a time inside `body.morning_window`
+(default 03:00–12:00) → `morning = true`; else the earliest timed row; else the row without a time. **Outlier
+guard:** a representative weight more than `body.outlier_pct` (3 %) away from the median of the previous 7
+accepted days is excluded from every metric and reported (somebody else on the scale, a misread value); with fewer
+than 3 previous accepted days there is no guard.
+
+**Weight trend.**
+- `trend_kg`: gap-aware exponential smoothing, `trend_t = trend_{t−1} + (w_t − trend_{t−1}) × (1 − e^(−Δdays/7))`,
+  started at the first accepted weight.
+- 7-day and 28-day means (at least 3 and 8 accepted values, else none).
+- Slope: least-squares line over the accepted values of the last 28 days (at least 8 values spanning at least 14
+  days), in kg/week and in % of body weight per week.
+
+**Composition.** Bio-impedance values move with hydration and time of day, so single readings are never
+interpreted. 28-day means of fat %, fat mass, fat-free mass, muscle mass and water %, **from morning weigh-ins
+only**, against the previous 28 days (at least 8 values in each window, else "not enough data"). When the 28-day
+weight mean moved by at least 1.0 kg: the share of the change that is fat mass and the share that is fat-free mass.
+
+**Power to weight.** `athlete.ftp / trend_kg`, when both exist.
+
+**Flags** (Italian sentences, appended to the brief's flags by `builder._flags`):
+
+| Flag | Rule |
+|---|---|
+| Last weigh-in is old | more than 10 days ago |
+| Fast loss | slope ≤ −0.75 % of body weight per week (≤ −1 %: stronger wording): a fuelling risk in training |
+| Gain | slope ≥ +0.5 % per week |
+| Fluid swing | the last representative weight differs from the previous day's by 1.5 % or more |
+| Lean share of a loss | 28-day weight mean down by ≥ 1.0 kg with ≥ 40 % of it fat-free mass ("da confermare") |
+| Excluded readings | outliers in the last 14 days, with their number |
+| File problems | the loader's problem lines |
+
+Every threshold is a named constant with a test that raises the flag and one that does not.
+
+---
+
+## 6. Consumers
+
+**One accessor.** `body.weigh_ins(conn, paths, inputs, start, end)` returns `(rows, source)`:
+`"body-log"` when the log has at least one valid row (whatever the requested range); else `"garmin"` with the rows
+of the `weight` table; else `"athlete.yaml"` with the manual weight; else nothing. Every consumer below uses it;
+none queries the `weight` table directly any more (`builder._athlete`, `tools.get_weight`, `dashboard.data.health`).
+
+| Consumer | Change |
+|---|---|
+| `ContextPack` | new optional `body` block: last weigh-in (date, time, weight, measures present), `trend_kg`, means, slope, composition comparison, watts per kilo, `source`, `days_since_last`, excluded count |
+| `daily-brief.md.j2` | a short section "Peso e composizione" after "Recupero" (at most ~150 tokens; absent when there is no data at all); the golden file changes; `test_full_state_fits_the_daily_budget` must still pass with a full state **and** a body block |
+| `last-28d.md.j2` | replaces the one-line "Peso" with weekly means (weight, fat %, muscle mass) of the last 4 weeks and the composition comparison |
+| `athlete.md.j2` | the weight in the profile line is the trend weight with its date and source |
+| `get_daily_brief` | the same `body` block as JSON |
+| `get_weight(start, end)` | rows from the accessor with every measure, plus `source` and a `summary` (trend, slope, means); description updated in `server.py` |
+| `get_sync_status` | `body_log`: rows, first and last date, days since the last weigh-in, problems |
+| `garmin-coach://knowledge/body-log` | the file verbatim, like the other knowledge resources |
+
+Past-date briefs (`get_daily_brief(date=…)`) compute the block "as of" that day from the rows up to it.
+
+---
+
+## 7. Recording weigh-ins from the chat
+
+### 7.1 Tool `log_weigh_ins(entries, source="manual")` — the third write tool, local profile file only
+- `entries`: 1 to `body.max_entries_per_call` (200) objects with the columns of §2.1 except `source`
+  (`date` and `weight_kg` required). `source`: `manual` (the athlete said it) or `withings` (read from the scale's
+  account).
+- Validation as in §2.1, plus: no future date. **All or nothing**: if any entry is invalid, nothing is written and
+  the answer lists each invalid entry (`index`, field, reason) so the model can fix and resend.
+- Answer: `{"added": n, "updated": n, "unchanged": n, "rows": [...the merged rows of this call, at most 20...],
+  "last_weigh_in": {...}, "file": "body-log.csv"}`. No `freshness` (it never touches Garmin). Errors as `{"error":
+  …}` through `_safe`, `ProfileUnavailable` included.
+- Like the other write tools it never raises and never calls Garmin; it takes the same file lock as the CLI.
+
+### 7.2 Skill and instructions (`SKILL.md` and `coach-instructions.md.j2`, both languages, kept in step by the test)
+A section "Body data" with these rules:
+- The body block of the brief is one more input: weight trend and composition in the daily check-in when a flag is
+  raised, always in `week` and `race`. Single impedance readings are not interpreted; the 28-day comparison is.
+- **Recording.** When the athlete states a weigh-in, or when you read one from the scale's account, call
+  `log_weigh_ins` with the values exactly as shown: never estimate, never fill a missing measure. Then say what was
+  recorded in one line.
+- **`/coach weigh` (Claude Code) / "registra la pesata" (Desktop).** If you have a browser tool and the athlete's
+  Withings session is open, read the latest measurements there and record the ones newer than `body_log.last`
+  (`get_sync_status`). If you cannot browse, ask the athlete for the numbers. garmin-coach itself never contacts
+  Withings.
+- **`/coach sync`** also does the `weigh` step when a browser tool is available, after the Garmin refresh.
+- **Rebuilding the history** ("ricarica tutte le pesate"): read the whole measurement history on the website,
+  oldest first, and send it with `log_weigh_ins` in batches of at most 200; it is safe to repeat.
+- Body values never go into the coaching state or the coach notes.
+- If the tool answers that an entry is out of range, re-read the page: do not adjust the number to make it pass.
+
+`tests/test_context.py::test_coach_instructions_mirror_the_skill` is extended with `log_weigh_ins` and the reply
+fields named above.
+
+---
+
+## 8. Dashboard
+
+A card "Peso e composizione" in the "Salute e recupero" section (`dashboard/data.py` → `body_block(ctx)`, page
+script, table view like every other chart): weight as points with the trend as a line (scoped by the period
+selector); fat % and muscle mass as 28-day rolling means from morning weigh-ins; a small table (now, 28 days ago,
+90 days ago, a year ago) for weight, fat %, fat mass, fat-free mass, muscle mass, watts per kilo.
+
+Findings (`insights.py`), each quoting its numbers and the number of weigh-ins behind it:
+- **watch**: fast loss; lean share of a loss; last weigh-in older than 10 days when the target event is within 8 weeks.
+- **strong**: watts per kilo up by 2 % or more over 90 days with FTP unchanged or higher; fat mass down by ≥ 0.5 kg
+  over 28 days with fat-free mass stable (within ±0.3 kg).
+- **patterns** ("Lo sapevi?"): weight the morning after the hardest 20 % of training days against the mornings
+  after rest days (last 365 days, at least 8 cases each).
+
+`docs/DASHBOARD.md` gets the definitions. The page stays self-contained; the embedded text is still inserted with
+`textContent`.
+
+---
+
+## 9. Optional: FIT export for a manual import into Garmin Connect
+
+`garmin-coach body export-fit [--since DATE] [--out DIR]` writes FIT files of type `weight` with one `weight_scale`
+message per weigh-in, built with `garmin_fit_sdk.Encoder` (already a dependency; `tests/fitgen.py` shows the
+encoder in use). Field map: `weight_kg → weight`, `fat_pct → percent_fat`, `water_pct → percent_hydration`,
+`muscle_mass_kg → muscle_mass`, `bone_mass_kg → bone_mass`, `visceral_fat → visceral_fat_rating`,
+`bmr_kcal → basal_met`, `bmi → bmi`; `timestamp` from date and time in the machine's time zone (noon when the time
+is empty). There is no field for fat-free mass.
+
+The owner uploads the files by hand on Garmin Connect's import page. **garmin-coach generates files; it never
+uploads them** (hard rule 2 unchanged). Before building the command, verify by hand with one file that the import
+page accepts a weight file and shows the composition (§10 Q4), and whether one file may hold several weigh-ins.
+The five weight-only weigh-ins already in Garmin would be duplicated by an export of the same days: the command
+prints that warning and `--since` defaults to the day after the last Garmin weigh-in in the cache.
+
+---
+
+## 10. Open questions (answers go to DECISIONS.md)
+1. Does the Garmin weight path work now that the account has weigh-ins? Does `weight.all` still answer 400 (D-030),
+   and are the values kilograms or grams (D-014)?
+2. Does Withings offer the account data export to this account without a subscription? Exact file name, header,
+   date format and units of the weight file.
+3. Which measures does the Withings website show for a Body Fit weigh-in, and with which units and precision?
+   Is the time shown to the minute?
+4. Does Garmin Connect's import page accept a FIT weight file, show the composition, and accept several
+   `weight_scale` messages in one file?
+5. Is `os.replace` onto a Google Drive folder atomic on both machines (already open in D-088)?
+
+---
+
+## 11. Phases and acceptance criteria
+
+### Phase 7.0 — Checks with the owner (no code, or a few lines)
+1. Q1: `garmin-coach sync --tier C --force`, then inspect the `weight` table against the five weigh-ins the owner
+   entered. If `weight.all` is still marked rejected, delete its `endpoint_cap` row and run a backfill of a short
+   window. Fix `normalize/weight.py` if the units are wrong; record the answer under D-014 / D-030.
+2. Q2 and Q3: the owner requests the Withings export and sends back only the header line and one invented row in
+   the same format; the owner (or the assistant on the Mac) lists the measures the website shows for one weigh-in.
+
+**Accept:** the five Garmin weigh-ins appear in `get_weight` with correct kilograms; Q1–Q3 are answered in
+DECISIONS.md.
+
+### Phase 7.1 — The log
+`body.py` (model, tolerant load, merge, `add_rows`, `remove_row`, backups, restore), `settings.py`, the `body` CLI
+(`show`, `add`, `import` for the own format and `--from-garmin`, `remove`, `restore`), `doctor`, `status`,
+`config/body-log.example.csv`, `.gitignore` (`body-log.csv`, `body-log*.csv` conflict copies), README table of
+personal files.
+
+Tests (`tests/test_body.py`): round trip; loading never raises (missing file, empty file, BOM, `;` with decimal
+commas, `DD/MM/YYYY`, shuffled and unknown columns, a broken row kept verbatim on rewrite); every range limit;
+the three merge cases of §2.3 including time-less rows; idempotent replay; all-or-nothing validation; unchanged
+input does not rewrite the file nor create a backup; backup rotation; atomic write leaves no `.tmp`; unreachable
+shared folder refuses the write and creates nothing; `profile link` copies the file and a conflict copy is
+reported; two concurrent `add_rows` (threads) lose no row; the Withings-export parser on a synthetic file (updated
+after Q2).
+
+**Accept:** `garmin-coach body add 2026-12-08 72.4 --time 07:12 --fat-pct 12.1` then `body show` prints the row;
+running it twice reports `unchanged`; `body import` of the same file twice adds nothing the second time; deleting
+`body-log.csv` and running `body restore` brings it back; `git status` stays clean; ruff, mypy and pytest green.
+
+### Phase 7.2 — Metrics and packs
+`metrics/body.py`, the accessor, `ContextPack.body`, the three templates, `get_weight`, `get_daily_brief`,
+`get_sync_status`, the knowledge resource, `docs/METRICS.md`, `docs/BODY.md`.
+
+Tests: known smoothing and slope results on synthetic series; gaps; the morning rule; the outlier guard; minimum
+sample rules; each flag raised and not raised; source precedence (log over Garmin over `athlete.yaml`); brief
+without body data has no section; golden brief with body data; daily budget with a full state and a body block;
+past-date brief; `context show daily --offline` still under 1 s with a 4 000-row log.
+
+**Accept:** with a log of real weigh-ins the brief shows last weigh-in, trend and slope; with an empty log and the
+five Garmin weigh-ins it shows those, labelled Garmin; `sync` makes no extra call because of the body log.
+
+### Phase 7.3 — Recording from the chat
+`log_weigh_ins`, server registration and description, `SKILL.md`, `coach-instructions.md.j2` (both languages), the
+extended mirror test, README ("Peso e composizione" section: how to record, how to rebuild, where the file is).
+
+Tests (`tests/test_mcp_tools.py`): valid batch; one invalid entry writes nothing and names it; more than the
+maximum is refused; merge reported as `updated`; unreachable profile folder; concurrent calls; no Garmin call is
+made (fake client call count).
+
+**Accept (live, owner):** in Claude on the Mac, "registra la pesata di stamattina" records today's weigh-in read
+from the Withings website; the same request again reports `unchanged`; "ricarica tutte le pesate" rebuilds a
+deleted log; on the Windows machine, after the folder synced, `/coach` quotes the new weigh-in.
+
+### Phase 7.4 — Dashboard
+§8, `docs/DASHBOARD.md`, tests in `tests/test_dashboard.py` (payload with and without body data, findings on
+synthetic payloads, the page script still passes `node --check`, no external resource).
+
+**Accept:** the dashboard shows the card with a real log and no card (and no error) without body data.
+
+### Phase 7.5 — Optional: FIT export (§9), after Q4.
+
+At the end: fold this document into `docs/BODY.md`, update PLAN.md (§4 layout, §5.1 locations, §9 tools, §11 owner
+inputs, §12 phases) and the README status table, then delete `PLAN-BODY.md`.
+
+---
+
+## 12. Decisions to record in DECISIONS.md when implementing (next free numbers, from D-094)
+- **Body data lives in a profile file, not in Withings, Garmin or the cache** (§1.2.1, with the three rejections and
+  their reasons, including the Withings+ cutoff and the read-only Personal API).
+- **No table, no migration: the file is parsed on demand** (§1.2.2); the `weight` table stays Garmin-only.
+- **CSV with keyed rows and merge-by-union** instead of YAML or FIT (§1.2.3, §2.3); tolerant reading because the
+  owner may edit it in a spreadsheet.
+- **The program never contacts Withings; the assistant's browser does** (§1.2.4): what the tool validates, and that
+  misread values are bounded by ranges, the outlier guard and hand correction.
+- **One source at a time for weight** (§1.2.5): log, else Garmin, else `athlete.yaml`.
+- **The body log is outside the metrics fingerprint** (D-065 extended).
+- **FIT export generates, never uploads** (§9), if Phase 7.5 is built.
+- The answers to §10.

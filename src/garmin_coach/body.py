@@ -497,13 +497,20 @@ def _write_with_backups(paths: Paths, path: Path, text: str, now: dt.datetime, k
     """Write the log; the newest local backup is always a copy of what the log holds after the write, so a deleted
     or damaged log can be restored to its last state. The version being replaced is backed up first too, unless it
     is already the newest backup (it changed outside garmin-coach: a hand edit, the other machine)."""
-    if path.exists() and not _same_as_newest_backup(paths, path):
-        _backup(paths, path, now, keep_backups)
-    _write_atomic(path, text)
+    try:
+        if path.exists() and not _same_as_newest_backup(paths, path):
+            _backup(paths, path, now, keep_backups)
+    except OSError as exc:  # the copy of what is being replaced is the safety net: no write without it
+        raise BodyLogError(f"cannot save a backup in {paths.backups_dir} ({type(exc).__name__}): nothing was "
+                           "written") from None
+    try:
+        _write_atomic(path, text)
+    except OSError as exc:  # tmp + replace: the old file is still there, whole
+        raise BodyLogError(f"cannot write {path} ({type(exc).__name__}): nothing was written") from None
     try:
         return _backup(paths, path, now, keep_backups)
     except OSError:
-        return None  # the log was written, the backup can be saved next time
+        return None  # the log is written; the caller says the backup is missing, the next write saves one
 
 
 def _save(paths: Paths, path: Path, log: BodyLog, now: dt.datetime, keep_backups: int) -> Path | None:
@@ -511,22 +518,24 @@ def _save(paths: Paths, path: Path, log: BodyLog, now: dt.datetime, keep_backups
 
 
 def add_rows(paths: Paths, rows: Sequence[BodyRow] | Iterable[BodyRow], now: dt.datetime, *,
-             keep_backups: int = 20, dry_run: bool = False,
-             log: BodyLog | None = None) -> AddResult:
+             keep_backups: int = 20, dry_run: bool = False, only_missing_days: bool = False) -> AddResult:
     """Merge ``rows`` (already validated with ``make_row``) into the log under a lock; rewrite the file only when
     something changed, after a local backup. ``dry_run`` computes the same result and writes nothing. Raises
-    ``ProfileUnavailable`` (linked folder not reachable) and ``BodyLogError`` (unreadable file, lock busy).
+    ``ProfileUnavailable`` (linked folder not reachable) and ``BodyLogError`` (unreadable file, lock busy, a failed
+    write or backup).
 
-    When the caller already loaded the log (e.g. ``from_garmin`` needs the current set of days), pass it as
-    ``log`` to avoid a race between the two reads."""
+    ``only_missing_days`` (the import from the Garmin cache): a row whose day already has a weigh-in in the log, as
+    read under the lock, is left out and reported as unchanged. ``from_garmin`` picks the days before the lock is
+    taken; checking again here keeps a weigh-in written meanwhile by another process from getting a duplicate."""
     rows = list(rows)
     today = now.astimezone().date()
     with _locked(paths) as path:
-        current = log or _load_for_write(paths, today)
-        results = [merge_into(current, r) for r in rows]
+        log = _load_for_write(paths, today)
+        present = {r.date for r in log.rows} if only_missing_days else set()
+        results = [RowResult("unchanged", r) if r.date in present else merge_into(log, r) for r in rows]
         if dry_run or all(r.status == "unchanged" for r in results):
             return AddResult(results, written=False)
-        return AddResult(results, written=True, backup=_save(paths, path, current, now, keep_backups))
+        return AddResult(results, written=True, backup=_save(paths, path, log, now, keep_backups))
 
 
 def remove_row(paths: Paths, day: dt.date, time: str | None, now: dt.datetime, *, keep_backups: int = 20) -> BodyRow:
@@ -697,9 +706,12 @@ def read_import(path: Path, today: dt.date | None = None) -> ImportFile:
     return _withings_rows(records, start, cols, today)
 
 
-def from_garmin(conn: sqlite3.Connection, log: BodyLog, today: dt.date | None = None) -> ImportFile:
+def from_garmin(conn: sqlite3.Connection, log: BodyLog, today: dt.date | None = None, *,
+                tz: dt.tzinfo | None = None) -> ImportFile:
     """The weigh-ins of the cache's ``weight`` table (what Garmin returned) for the days that have no row in
-    ``log``. Grams become kilograms; Garmin's GMT timestamp becomes this machine's local time."""
+    ``log``. Grams become kilograms; Garmin's GMT timestamp becomes local time (``tz``, default this machine's),
+    and is left out when it falls on another day than Garmin's own date (the weigh-in keeps its day, not a wrong
+    time). Write the rows with ``add_rows(..., only_missing_days=True)``."""
     have = {r.date for r in log.rows}
     out = ImportFile("garmin", [])
     for n, r in enumerate(conn.execute("SELECT * FROM weight WHERE date IS NOT NULL ORDER BY ts_gmt"), start=1):
@@ -712,7 +724,7 @@ def from_garmin(conn: sqlite3.Connection, log: BodyLog, today: dt.date | None = 
         time = None
         try:
             stamp = dt.datetime.fromisoformat(r["ts_gmt"])
-            local = (stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.UTC)).astimezone()
+            local = (stamp if stamp.tzinfo else stamp.replace(tzinfo=dt.UTC)).astimezone(tz)
             time = local.strftime("%H:%M") if local.date() == day else None
         except (TypeError, ValueError):
             pass

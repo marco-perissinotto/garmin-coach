@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fakes import FakeClock
@@ -112,19 +113,75 @@ def test_importing_a_conflict_copy_merges_by_union(paths: Paths, clock: FakeCloc
     assert [r.date.day for r in load_body_log(paths).rows] == [1, 2, 3]
 
 
-def test_from_garmin_fills_only_the_missing_days(paths: Paths, clock: FakeClock, conn: sqlite3.Connection) -> None:
-    add_rows(paths, [_row("2026-10-20", 70.4)], clock())
-    # A GMT time that stays on the same date regardless of the local timezone (use UTC+3 to be safe):
-    # 2026-10-21T10:31:00 GMT → 10:31 in UTC+0, 13:31 in UTC+3, always 2026-10-21 up to UTC+14.
+def _garmin_weights(conn: sqlite3.Connection) -> None:
     conn.executemany("INSERT INTO weight (ts_gmt, date, weight_g, bmi, source) VALUES (?, ?, ?, ?, 'weight.all')",
                      [("2026-10-20T06:00:00", "2026-10-20", 70300.0, 22.4),
-                      ("2026-10-21T10:31:00", "2026-10-21", 70100.0, 22.36),
+                      ("2026-10-21T06:31:00", "2026-10-21", 70100.0, 22.36),
                       ("2026-10-22T06:00:00", "2026-10-22", 9000.0, None)])  # 9 kg: a broken reading
-    imp = from_garmin(conn, load_body_log(paths), TODAY)
+
+
+def test_from_garmin_fills_only_the_missing_days(paths: Paths, clock: FakeClock, conn: sqlite3.Connection) -> None:
+    add_rows(paths, [_row("2026-10-20", 70.4)], clock())
+    _garmin_weights(conn)
+    rome = timezone(timedelta(hours=2))  # fixed zones: the same result on every machine
+    imp = from_garmin(conn, load_body_log(paths), TODAY, tz=rome)
     assert [r.date.day for r in imp.rows] == [21] and len(imp.invalid) == 1
     r = imp.rows[0]
-    assert (r.weight_kg, r.bmi, r.source) == (70.1, 22.4, "garmin")
-    assert r.time is not None  # 10:31 GMT has the same date in every timezone
+    assert (r.weight_kg, r.bmi, r.time, r.source) == (70.1, 22.4, "08:31", "garmin")
+    # West of Greenwich 06:31 GMT is still the evening before: the weigh-in keeps Garmin's day and loses the time.
+    pacific = timezone(timedelta(hours=-8))
+    assert from_garmin(conn, load_body_log(paths), TODAY, tz=pacific).rows[0].time is None
+
+
+def test_from_garmin_does_not_duplicate_a_day_written_meanwhile(paths: Paths, clock: FakeClock,
+                                                                 conn: sqlite3.Connection) -> None:
+    _garmin_weights(conn)
+    imp = from_garmin(conn, load_body_log(paths), TODAY, tz=UTC)  # 10-20 and 10-21 are missing
+    add_rows(paths, [_row("2026-10-21", 70.1, "07:00")], clock())  # another process, before the import's lock
+    res = add_rows(paths, imp.rows, clock(), only_missing_days=True)
+    assert res.counts() == {"added": 1, "updated": 0, "unchanged": 1}
+    assert [(r.key, r.source) for r in load_body_log(paths).rows] == [
+        (("2026-10-20", "06:00"), "garmin"), (("2026-10-21", "07:00"), "manual")]
+
+
+def test_an_unreadable_log_is_never_overwritten_by_an_import(paths: Paths, clock: FakeClock,
+                                                             conn: sqlite3.Connection) -> None:
+    _log(paths).parent.mkdir(parents=True, exist_ok=True)
+    _log(paths).write_text("giorno;chili\n2026-10-20;70\n", encoding="utf-8")  # a header garmin-coach cannot use
+    _garmin_weights(conn)
+    imp = from_garmin(conn, load_body_log(paths), TODAY)
+    with pytest.raises(BodyLogError, match="cannot be read"):
+        add_rows(paths, imp.rows, clock(), only_missing_days=True)
+    assert _log(paths).read_text(encoding="utf-8") == "giorno;chili\n2026-10-20;70\n"
+
+
+def test_a_failed_backup_is_reported(paths: Paths, clock: FakeClock, monkeypatch: pytest.MonkeyPatch) -> None:
+    add_rows(paths, [_row("2026-10-01", 70.0)], clock())
+    before = _log(paths).read_bytes()
+    _log(paths).write_text(_log(paths).read_text(encoding="utf-8") + "2026-10-02,,70.2,,,,,,,,,,manual,\n",
+                           encoding="utf-8")  # edited by hand: the next write must back it up first
+    edited = _log(paths).read_bytes()
+    real = body._backup
+
+    def full_disk(*args: object, **kw: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(body, "_backup", full_disk)
+    with pytest.raises(BodyLogError, match="cannot save a backup .*nothing was written"):
+        add_rows(paths, [_row("2026-10-03", 69.9)], clock())
+    assert _log(paths).read_bytes() == edited != before
+
+    calls = []
+
+    def fail_after_the_write(*args: Any, **kw: Any) -> Path | None:
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(body, "_backup", fail_after_the_write)
+    res = add_rows(paths, [_row("2026-10-03", 69.9)], clock())
+    assert res.written and res.backup is None and len(load_body_log(paths).rows) == 3
 
 
 # -- 3. remove and restore ---------------------------------------------------------------------------------------------
@@ -206,6 +263,22 @@ def test_cli_import_is_all_or_nothing(paths: Paths, tmp_path: Path) -> None:
     out = runner.invoke(app_cli, ["body", "import", str(f), "--skip-invalid"])
     assert out.exit_code == 0 and "added 3" in out.output and "invalid 1 (skipped)" in out.output
     assert runner.invoke(app_cli, ["body", "import"]).exit_code == 2  # neither a file nor --from-garmin
+
+
+def test_cli_import_from_garmin(paths: Paths, conn: sqlite3.Connection) -> None:
+    _garmin_weights(conn)
+    conn.commit()
+    _log(paths).write_text("giorno;chili\n2026-10-20;70\n", encoding="utf-8")
+    out = runner.invoke(app_cli, ["body", "import", "--from-garmin", "--skip-invalid"])
+    assert out.exit_code == 1 and "cannot be read" in out.output and "nothing was written" in out.output
+    assert _log(paths).read_text(encoding="utf-8") == "giorno;chili\n2026-10-20;70\n"  # never overwritten
+
+    _log(paths).unlink()
+    out = runner.invoke(app_cli, ["body", "import", "--from-garmin", "--skip-invalid"])
+    assert out.exit_code == 0, out.output
+    assert "Garmin cache (garmin): 2 weigh-ins read; added 2" in out.output and "invalid 1 (skipped)" in out.output
+    out = runner.invoke(app_cli, ["body", "import", "--from-garmin", "--skip-invalid"])
+    assert "0 weigh-ins read" in out.output and "nothing to write" in out.output
 
 
 def test_cli_remove_and_restore(paths: Paths) -> None:

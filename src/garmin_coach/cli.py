@@ -784,13 +784,11 @@ def body_import(
     today = local_today(now)
     try:
         if from_garmin:
-            log = body_m.load_body_log(a.paths, today)
-            imp = body_m.from_garmin(a.conn, log, today)
+            imp = body_m.from_garmin(a.conn, body_m.load_body_log(a.paths, today), today)
             what = "Garmin cache"
         else:
             assert file is not None
             imp = body_m.read_import(file, today)
-            log = None
             what = str(file)
         if imp.invalid and not skip_invalid:
             for line in imp.invalid[:10]:
@@ -800,7 +798,8 @@ def body_import(
             err.print(f"{len(imp.invalid)} invalid rows: nothing was written. Fix the file, or pass --skip-invalid "
                       "to import the valid ones.", style="red", highlight=False, markup=False, soft_wrap=True)
             raise typer.Exit(1)
-        res = body_m.add_rows(a.paths, imp.rows, now, keep_backups=a.settings.body.backups, dry_run=dry_run, log=log)
+        res = body_m.add_rows(a.paths, imp.rows, now, keep_backups=a.settings.body.backups, dry_run=dry_run,
+                              only_missing_days=from_garmin)
     except (body_m.BodyLogError, ProfileUnavailable) as exc:
         err.print(str(exc), style="red", highlight=False, markup=False, soft_wrap=True)
         raise typer.Exit(1) from None
@@ -818,6 +817,9 @@ def body_import(
     elif res.written:
         console.print(f"written: {a.paths.config_dir / body_m.BODY_LOG_FILE}"
                       + (f" (backup: {res.backup.name})" if res.backup else ""), highlight=False, markup=False, soft_wrap=True)
+        if res.backup is None and a.settings.body.backups > 0:
+            err.print(f"the local backup could not be saved in {a.paths.backups_dir}: the next write tries again",
+                      style="yellow", highlight=False, markup=False, soft_wrap=True)
     else:
         console.print("nothing to write: the log already has every weigh-in", highlight=False, soft_wrap=True)
 

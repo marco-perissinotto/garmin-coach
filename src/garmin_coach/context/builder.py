@@ -339,7 +339,7 @@ SOURCE_IT = {body_log.SOURCE_LOG: "registro pesate", body_log.SOURCE_GARMIN: "Ga
 def _body(pack: ContextPack, inputs: Inputs, conn: sqlite3.Connection, today: date, bs: BodySettings) -> list[str]:
     """``pack.body`` and the weight of the profile line, from the single accessor (docs/PLAN-BODY.md §6), as of
     ``today``. Returns the body flags."""
-    rows, source, body_problems = body_log.weigh_ins(conn, inputs, None, today)
+    rows, source = body_log.weigh_ins(conn, inputs, None, today)
     if source is None:
         return []
     label = SOURCE_IT[source]
@@ -357,7 +357,7 @@ def _body(pack: ContextPack, inputs: Inputs, conn: sqlite3.Connection, today: da
     if s is None:  # a past-date brief before the first weigh-in
         return []
     flags: list[str] = s.pop("flags")
-    old = body_m.old_weigh_in_flag(s["days_since_last"]) if source == body_log.SOURCE_LOG else None
+    old = body_m.old_weigh_in_flag(s, today) if source == body_log.SOURCE_LOG else None
     if old:
         flags.insert(0, old)
     for i, w in enumerate(s["weeks"]):
@@ -365,11 +365,7 @@ def _body(pack: ContextPack, inputs: Inputs, conn: sqlite3.Connection, today: da
         w["label"] = f"{fmt.day_label(start)}–{fmt.day_label(min(start + timedelta(days=6), today))}" + (
             " (in corso)" if i == 0 else "")
     pack.body = {"source": source, "source_label": label, **s}
-    kg, when_s = s.get("trend_kg"), s.get("trend_date")
-    if kg is not None and when_s is not None:
-        pack.athlete["weight"] = f"{kg:.1f} kg (tendenza al {fmt.ddmm(when_s)}, {label})"
-    else:
-        pack.athlete["weight"] = f"{s['last']['weight_kg']:.1f} kg (ultima pesata {fmt.ddmm(s['last']['date'])}, {label})"
+    pack.athlete["weight"] = f"{s['trend_kg']:.1f} kg (tendenza al {fmt.ddmm(s['trend_date'])}, {label})"
     return flags
 
 

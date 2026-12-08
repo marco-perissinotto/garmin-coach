@@ -485,3 +485,16 @@ a cut for a race) would be excluded for good, since the reference would never mo
 the previous 7 representative weights of the last 14 days, excluded ones included: one wrong reading cannot move a
 median of 7, and a lasting change is accepted again from the 5th weigh-in. With fewer than 3 weights in the
 reference there is no guard, so a weigh-in after a long gap is always accepted.
+
+**D-099 `log_weigh_ins`: all or nothing, one source per call, replaced values first.** The third write tool, local
+file only like the other two. (a) One invalid entry writes nothing and the answer lists every bad entry in `invalid`
+(index, field, reason): after a partial write the model would not know what to send again, while resending a whole
+batch is safe because the merge is idempotent. (b) `source` belongs to the call and is `manual` or `withings`; a
+`source` key inside an entry is refused, so a row cannot be labelled `garmin` or `withings-export`, which only the
+importers write. (c) The answer departs from PLAN-BODY §7.1: `rows` carries each row's `status` and `changes`
+(column → [old, new]) with the updated rows first, because the cap of 20 must never drop a replaced value the coach
+has to read back; `rows_more` and a `note` say what is not listed. (d) "The last weigh-in" means the same
+everywhere, the newest row as recorded: `last_weigh_in` here, `body.last` in the brief, `body_log.last` in the
+status. The trends use something else, the accepted morning representative of each day, so the "old weigh-in" flag
+is raised on the last accepted day. (e) The answer is a plain dict, not `_reply`: found in review, a missing Garmin
+key added `error` to a write that had succeeded.

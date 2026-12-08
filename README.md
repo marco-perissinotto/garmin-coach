@@ -46,6 +46,7 @@ Tre idee alla base:
 | 4 | Secondo computer (Mac): profilo in una cartella condivisa, avviso di scadenza della chiave | fatta, prova sul Mac in corso |
 | 5a | File FIT: giri, ripetute, tempo nelle zone, dinamiche di corsa e pedalata, deriva cardiaca ([docs/FIT.md](docs/FIT.md)) | fatta, verifiche dal vivo in corso |
 | 6 | Dashboard locale: una pagina con forma, obiettivo, discipline, salute e cosa cambiare ([docs/DASHBOARD.md](docs/DASHBOARD.md)) | fatta |
+| 7 | Peso e composizione corporea: registro delle pesate in un file del profilo, metriche e pack, registrazione dalla chat ([docs/BODY.md](docs/BODY.md)) | fatta fino alla registrazione dalla chat; scheda nella dashboard ed export FIT da fare |
 | 5 | Opzionale: idratazione e SpO2 nei pack. Scartati: nutrizione, flusso per ChatGPT, tunnel per usare il coach dal browser (D-092) | da fare |
 
 Il piano completo è in [docs/PLAN.md](docs/PLAN.md); le decisioni prese durante l'implementazione, con le
@@ -85,7 +86,7 @@ stampa il comando successivo da lanciare (per esempio quello per collegare Claud
 | Dove | Come |
 |---|---|
 | Claude Desktop | `uv run garmin-coach install claude-desktop`, poi chiudi Claude Desktop del tutto (anche dall'icona nell'area di notifica) e riaprilo. Il comando aggiunge la voce `garmin-coach` a `claude_desktop_config.json` con percorsi assoluti, lascia intatte le altre voci e salva una copia `.bak`. Con `--dry-run` mostra solo cosa scriverebbe. Funziona anche con la versione di Claude Desktop installata dal Microsoft Store e su macOS. Claude Desktop non ha il comando `/coach`: le stesse regole (stato di coaching, analisi FIT, cosa registrare) le legge da sé con `get_context_pack("instructions")`, oppure le metti come istruzioni di un Project (riga sotto). In Claude Desktop i prompt del server (check-in, revisione, piano...) sono nel menu «+» della chat |
-| Claude Code, in questa cartella | Niente da fare: il file `.mcp.json` del repo registra il server (Claude Code chiede conferma la prima volta). Il comando `/coach` fa il check-in del giorno; `/coach week` la revisione della settimana, `/coach plan` il piano dei prossimi 7 giorni, `/coach status` lo stato dei dati |
+| Claude Code, in questa cartella | Niente da fare: il file `.mcp.json` del repo registra il server (Claude Code chiede conferma la prima volta). Il comando `/coach` fa il check-in del giorno; `/coach week` la revisione della settimana, `/coach plan` il piano dei prossimi 7 giorni, `/coach status` lo stato dei dati, `/coach weigh` registra le pesate |
 | Claude Code, in qualsiasi cartella | `uv run garmin-coach install claude-code --scope user` |
 | Project di Claude (consigliato con Claude Desktop) | Crea un Project "Garmin coach" e incolla come istruzioni il testo di `garmin-coach context show instructions --offline` (su macOS: `... \| pbcopy` lo copia negli appunti). Sono le stesse regole della skill `/coach`, nella lingua del profilo; non contengono dati personali, tutto il resto arriva dal server MCP. Dopo un aggiornamento del programma che cambia le regole, incollale di nuovo |
 
@@ -109,7 +110,7 @@ Cosa trova Claude nel server:
   le regole e lo stato di coaching (`garmin-coach://knowledge/history`, `.../coach-notes`, `.../coaching-state`), il
   registro delle pesate (`.../body-log`) e lo stato della cache (`garmin-coach://status`).
 - **Peso:** `get_weight` e il brief leggono il peso da una fonte sola: il registro delle pesate (`body-log.csv`, vedi
-  [docs/BODY.md](docs/BODY.md)) se ha almeno una riga, altrimenti le pesate di Garmin, altrimenti il peso scritto in
+  [docs/BODY.md](docs/BODY.md)) se ha almeno una riga valida, altrimenti le pesate di Garmin, altrimenti il peso scritto in
   `athlete.yaml`. Dal registro non parte nessuna chiamata a Garmin.
 
 ## Dove stanno i dati
@@ -145,7 +146,7 @@ Vanno nella cartella `<dati>/config/`. I modelli sono in [config/](config/):
 | `history.md` | La storia atletica che Garmin non può sapere: infortuni, cosa ha funzionato, gare passate |
 | `coach-notes.md` | Le regole di coaching concordate, una riga per regola con la data |
 | `coaching-state.yaml` | Opzionale, lo scrive il coach: lo stato attuale (sintomi riferiti, piano dei prossimi giorni con le condizioni che lo cambiano, decisioni aperte e prese). Si sovrascrive, non è un diario; si può correggere a mano |
-| `body-log.csv` | Opzionale: lo storico delle pesate (peso, grasso, muscolo, ossa, acqua e le altre misure della bilancia), una riga per pesata. Si riempie con `garmin-coach body add` o `body import` (per esempio l'export di Withings); si apre e si corregge anche con un foglio di calcolo. Prima di ogni riscrittura ne resta una copia in `<dati>/backups/` |
+| `body-log.csv` | Opzionale: lo storico delle pesate (peso, grasso, muscolo, ossa, acqua e le altre misure della bilancia), una riga per pesata. Lo riempie il coach in chat («registra la pesata»), oppure `garmin-coach body add` o `body import` (per esempio l'export di Withings); si apre e si corregge anche con un foglio di calcolo. Prima di ogni riscrittura ne resta una copia in `<dati>/backups/` |
 | `settings.yaml` | Opzionale: scadenze della cache, ritmo delle chiamate, giorni di storico da caricare, file FIT (blocco `fit:`, vedi [config/settings.example.yaml](config/settings.example.yaml)) |
 
 Questa cartella è l'unica cosa da tenere allineata tra un computer e l'altro: ogni computer tiene la propria cache
@@ -190,6 +191,32 @@ Cosa sapere:
 - Dopo `profile link` riavvia Claude: il server MCP legge la posizione della cartella all'avvio.
 - Nel browser (claude.ai) il coach non funziona: lì Claude raggiunge solo server remoti, non quello sul tuo computer.
   Usa l'app Claude Desktop o Claude Code.
+
+## Peso e composizione
+
+Il peso e la composizione corporea (grasso, muscoli, ossa, acqua) stanno in `body-log.csv`, una riga per pesata, nella
+cartella dei file personali: con `profile link` li trovi su entrambi i computer. garmin-coach non contatta mai
+Withings e non scrive su Garmin: il registro si riempie in uno di questi modi.
+
+| Come | Cosa fare |
+|---|---|
+| In chat, dettando | «Stamattina 70,4 kg, grasso 15,5%»: il coach registra la pesata (strumento `log_weigh_ins`) e conferma in una riga |
+| In chat, dal sito Withings | In un Claude che ha un browser e la tua sessione Withings aperta (per esempio sul Mac): `/coach weigh` in Claude Code, «registra la pesata» in Claude Desktop. Il coach legge le misure più recenti dell'ultima registrata e le scrive; lo fa anche dopo `/coach sync` |
+| Dal terminale | `garmin-coach body add 2026-12-08 72.4 --time 07:12 --fat-pct 12.1` |
+| Dall'export di Withings | Scarica i tuoi dati dal sito Withings (è gratuito) e lancia `garmin-coach body import weight.csv`; con `--dry-run` vedi prima cosa cambierebbe |
+
+- **Ripetere è sicuro.** Una pesata già presente resta com'è; una che completa o corregge quella registrata la
+  aggiorna, e il coach ti dice quale valore ha sostituito. Se anche una sola pesata di un gruppo non è valida (un
+  peso fuori dai limiti, una data futura) non viene scritto nulla e il coach rilegge i numeri.
+- **Ricostruire lo storico.** Se il file si perde o si rovina: `garmin-coach body restore` rimette l'ultima copia di
+  sicurezza (ne restano 20 in `<dati>/backups/`, una per ogni versione scritta); oppure reimporta l'export di
+  Withings; oppure chiedi al coach «ricarica tutte le pesate» e le rilegge dal sito.
+- **Correggere.** Un numero letto da una pagina può essere sbagliato: il file si apre e si corregge con un editor o
+  un foglio di calcolo, e `garmin-coach body remove DATA [ORA]` toglie una pesata. Le pesate lontane più del 3% dalla
+  mediana recente restano nel registro ma sono escluse dalle medie e segnalate nel brief.
+- **Dove si vede.** Nel brief del giorno (ultima pesata, tendenza, medie a 7 e 28 giorni, pendenza, W/kg, confronto
+  della composizione a 28 giorni dalle pesate del mattino), nel pack delle 4 settimane, nel profilo e in
+  `get_weight`. I dettagli sono in [docs/BODY.md](docs/BODY.md), le formule in [docs/METRICS.md](docs/METRICS.md).
 
 ## Comandi
 

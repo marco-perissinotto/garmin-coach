@@ -157,6 +157,7 @@ class AddResult:
     results: list[RowResult]
     written: bool
     backup: Path | None = None  # the local copy of the file just written
+    last: BodyRow | None = None  # the newest weigh-in of the log after the merge
 
     def counts(self) -> dict[str, int]:
         out = {"added": 0, "updated": 0, "unchanged": 0}
@@ -538,8 +539,8 @@ def add_rows(paths: Paths, rows: Sequence[BodyRow] | Iterable[BodyRow], now: dt.
         present = {r.date for r in log.rows} if only_missing_days else set()
         results = [RowResult("unchanged", r) if r.date in present else merge_into(log, r) for r in rows]
         if dry_run or all(r.status == "unchanged" for r in results):
-            return AddResult(results, written=False)
-        return AddResult(results, written=True, backup=_save(paths, path, log, now, keep_backups))
+            return AddResult(results, written=False, last=log.last())
+        return AddResult(results, written=True, backup=_save(paths, path, log, now, keep_backups), last=log.last())
 
 
 def remove_row(paths: Paths, day: dt.date, time: str | None, now: dt.datetime, *, keep_backups: int = 20) -> BodyRow:
@@ -759,24 +760,25 @@ SOURCE_LOG, SOURCE_GARMIN, SOURCE_ATHLETE = "body-log", "garmin", "athlete.yaml"
 
 
 def weigh_ins(conn: sqlite3.Connection, inputs: Inputs, start: dt.date | None = None, end: dt.date | None = None,
-              ) -> tuple[list[BodyRow], str | None, list[str]]:
-    """The weigh-ins every consumer reads, one source at a time (§1.2.5): the body log when it has at least one
-    valid row or any problem (an unreadable file, rows that could not be parsed), else Garmin's weigh-ins in the
-    cache, else the weight of ``athlete.yaml`` (one row, given whatever the range; its day is ``weight_date``, else
-    ``end``), else nothing. Rows oldest first; Garmin readings that break the ranges of §2.1 are left out. Reads the
-    local cache only: never a Garmin call. The third element is the body log's problems, even when every row is
-    invalid and the source is Garmin (so the caller can report them)."""
+              ) -> tuple[list[BodyRow], str | None]:
+    """The weigh-ins every consumer reads, one source at a time (§1.2.5): the body log when it has a valid row
+    (whatever the range), else Garmin's weigh-ins in the cache, else the weight of ``athlete.yaml`` (one row, given
+    whatever the range; its day is ``weight_date``, else ``end``), else nothing. Rows oldest first; Garmin readings
+    that break the ranges of §2.1 are left out. Reads the local cache only: never a Garmin call.
+
+    A log without a valid row (missing, empty, unreadable, every row broken) is not a source: the next one is used,
+    and the log's problems reach the owner through ``Inputs.problems`` (the brief) and ``get_weight``."""
 
     def wanted(d: dt.date) -> bool:
         return (start is None or d >= start) and (end is None or d <= end)
 
-    if inputs.body.rows or inputs.body.problems:
-        return [r for r in inputs.body.rows if wanted(r.date)], SOURCE_LOG, inputs.body.problems
+    if inputs.body.rows:
+        return [r for r in inputs.body.rows if wanted(r.date)], SOURCE_LOG
     garmin = [res for _, _, res in _garmin_readings(conn, None, None) if isinstance(res, BodyRow)]
     if garmin:
-        return sorted((r for r in garmin if wanted(r.date)), key=lambda r: r.key), SOURCE_GARMIN, []
+        return sorted((r for r in garmin if wanted(r.date)), key=lambda r: r.key), SOURCE_GARMIN
     a = inputs.athlete
     if a.weight_kg:
         day = a.weight_date or end or dt.date.today()
-        return [BodyRow(date=day, weight_kg=float(a.weight_kg), source="manual")], SOURCE_ATHLETE, []
-    return [], None, []
+        return [BodyRow(date=day, weight_kg=float(a.weight_kg), source="manual")], SOURCE_ATHLETE
+    return [], None

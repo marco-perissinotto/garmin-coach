@@ -183,12 +183,29 @@ def test_excluded_readings_flag() -> None:
 
 
 def test_old_weigh_in_flag_only_for_the_log(paths: Paths, conn: sqlite3.Connection, clock: FakeClock) -> None:
-    assert bm.old_weigh_in_flag(10) is None and bm.old_weigh_in_flag(11)
     _write_log(paths, [_row(TODAY - timedelta(days=11), 70.0)])
     pack = builder.build(conn, load_inputs(paths, TODAY), clock=clock)
     assert "Ultima pesata 11 giorni fa: le tendenze del peso non sono aggiornate" in pack.flags
     _write_log(paths, [_row(TODAY - timedelta(days=10), 70.0)])
     assert not any("Ultima pesata" in f for f in builder.build(conn, load_inputs(paths, TODAY), clock=clock).flags)
+    (paths.config_dir / BODY_LOG_FILE).unlink()  # Garmin's weigh-ins are nobody's log: an old one is not a flag
+    _garmin(conn, ((TODAY - timedelta(days=30)).isoformat(), 70.0))
+    pack = builder.build(conn, load_inputs(paths, TODAY), clock=clock)
+    assert pack.body and pack.body["source"] == "garmin" and not any("Ultima pesata" in f for f in pack.flags)
+
+
+def test_the_last_weigh_in_is_the_newest_one_and_an_outlier_does_not_refresh_the_trends(
+        paths: Paths, conn: sqlite3.Connection, clock: FakeClock) -> None:
+    rows = _days([70.0] * 5, end=TODAY - timedelta(days=12)) + [_row(TODAY, 78.0, "19:40")]
+    s = bm.summarize(rows, TODAY)
+    assert s is not None and s["last"] == {"date": TODAY.isoformat(), "time": "19:40", "weight_kg": 78.0,
+                                           "source": "manual"} and s["days_since_last"] == 0
+    assert s["trend_kg"] == 70.0 and s["trend_date"] == (TODAY - timedelta(days=12)).isoformat()
+    assert s["excluded"] == [{"date": TODAY.isoformat(), "weight_kg": 78.0}]
+    _write_log(paths, rows)
+    flags = builder.build(conn, load_inputs(paths, TODAY), clock=clock).flags
+    assert ("Ultima pesata accettata 12 giorni fa (le più recenti sono escluse come anomale): le tendenze del peso "
+            "non sono aggiornate") in flags
 
 
 # -- 5. the single accessor ------------------------------------------------------------------------------------
@@ -198,17 +215,21 @@ def _garmin(conn: sqlite3.Connection, *rows: tuple[str, float]) -> None:
 
 
 def test_source_precedence(paths: Paths, conn: sqlite3.Connection) -> None:
-    assert body.weigh_ins(conn, load_inputs(paths))[:2] == ([], None)
+    assert body.weigh_ins(conn, load_inputs(paths)) == ([], None)
     (paths.config_dir / "athlete.yaml").write_text("weight_kg: 72\nweight_date: 2026-09-09\n", encoding="utf-8")
-    rows, src, _ = body.weigh_ins(conn, load_inputs(paths))
+    rows, src = body.weigh_ins(conn, load_inputs(paths))
     assert src == "athlete.yaml" and [(r.date, r.weight_kg) for r in rows] == [(date(2026, 9, 9), 72.0)]
     _garmin(conn, ("2026-10-20", 9.0))  # only a broken reading: Garmin is not a source
     assert body.weigh_ins(conn, load_inputs(paths))[1] == "athlete.yaml"
     _garmin(conn, ("2026-10-21", 70.3), ("2026-10-26", 70.1))
-    rows, src, _ = body.weigh_ins(conn, load_inputs(paths), date(2026, 10, 25))
+    rows, src = body.weigh_ins(conn, load_inputs(paths), date(2026, 10, 25))
     assert src == "garmin" and [r.weight_kg for r in rows] == [70.1]
+    # A log without a valid row (here: one broken row) is not a source either: Garmin still answers.
+    (paths.config_dir / BODY_LOG_FILE).write_text("date,weight_kg\n2026-10-27,7.1\n", encoding="utf-8")
+    inputs = load_inputs(paths)
+    assert body.weigh_ins(conn, inputs)[1] == "garmin" and len(inputs.body.problems) == 1
     _write_log(paths, [_row(date(2026, 10, 1), 69.0)])
-    rows, src, _ = body.weigh_ins(conn, load_inputs(paths), date(2026, 10, 25))
+    rows, src = body.weigh_ins(conn, load_inputs(paths), date(2026, 10, 25))
     assert (rows, src) == ([], "body-log")  # the log wins whatever the range: no mixing of sources
 
 
@@ -235,7 +256,8 @@ def test_brief_with_the_body_log(full, paths: Paths, settings: Settings, clock: 
                                           names=("daily-brief", "last-28d", "athlete"))
     daily = texts["daily-brief"]
     assert "## Peso e composizione (registro pesate)" in daily
-    assert "69.85 kg" in daily and "Tendenza 70.0 kg" in daily
+    assert "Ultima pesata 28/10 19:30: 70.9 kg." in daily  # today: no "giorni fa"; the evening one is the newest
+    # The trend lags a steady loss of 0.03 kg/day by 0.03 × (1 − α)/α ≈ 0.195 kg, α = 1 − e^(−1/7): 69.85 + 0.195.
     assert "Tendenza 70.0 kg · media 7 g 69.9 · 28 g 70.2 · pendenza -0.21 kg/settimana (-0.3%) · 3.50 W/kg." in daily
     assert "Composizione (pesate del mattino, 28 g contro i 28 precedenti): grasso 16.2 → 15.7%" in daily
     assert daily.index("## Recupero") < daily.index("## Peso e composizione") < daily.index("## Attività")
@@ -323,7 +345,8 @@ def test_get_weight_from_the_log_makes_no_garmin_call(warmed_log, clock: FakeClo
     assert len(r["weigh_ins"]) == 9 + 5  # 9 mornings and 5 evenings from 20/10 to 28/10
     s = r["summary"]
     assert s["last"]["date"] == "2026-10-28" and s["trend_kg"] == 70.05 and s["slope_kg_week"] == -0.21
-    assert "weeks" not in s and s["composition"]["fat_pct"]["recent"] == 15.7
+    assert s["last"]["time"] == "19:30"  # the newest weigh-in, not the morning one the trends use
+    assert "weeks" not in s and "flags" not in s and s["composition"]["fat_pct"]["recent"] == 15.7
 
 
 def test_get_weight_without_a_log_reads_garmin_through_the_gate(paths: Paths, settings: Settings,
@@ -347,40 +370,20 @@ def test_body_log_resource_is_the_file_verbatim(warmed_log) -> None:  # type: ig
 def test_the_accessor_gives_garmin_times_in_local_time(conn: sqlite3.Connection) -> None:
     """Garmin's GMT timestamps follow the same rule as the import: local time, left out on another day."""
     _garmin(conn, ("2026-10-21", 70.3))
-    rows, _, _ = body.weigh_ins(conn, Inputs())
+    rows, _ = body.weigh_ins(conn, Inputs())
     local = datetime(2026, 10, 21, 6, 0, tzinfo=UTC).astimezone()
     assert rows[0].time == (local.strftime("%H:%M") if local.date() == date(2026, 10, 21) else None)
 
 
-def test_a_log_with_only_invalid_rows_reports_its_problems(paths: Paths, conn: sqlite3.Connection) -> None:
-    (paths.config_dir / BODY_LOG_FILE).write_text(
-        "date,time,weight_kg,source,note\n"
-        "2026-10-20,07:00,7.10,manual,\n"
-        "2026-10-21,07:00,5.00,manual,\n",
-        encoding="utf-8")
-    inputs = load_inputs(paths)
-    rows, source, problems = body.weigh_ins(conn, inputs)
-    assert source == "body-log" and rows == [] and len(problems) >= 1
-    pack = builder.build(conn, inputs, clock=FakeClock())
-    assert any(("body-log" in f or "non vali" in f or "riga" in f)
-               for f in (pack.flags + (pack.problems or []))), pack.flags
-
-
-def test_days_since_last_comes_from_the_last_accepted_weigh_in() -> None:
-    rows = _days([70.0] * 5 + [78.0], end=TODAY)
-    s = bm.summarize(rows, TODAY)
-    assert s is not None and s["days_since_last"] == 1  # from the outlier's day
-    assert s["last"]["weight_kg"] == 70.0  # the last accepted one, not 78.0
-
-
-def test_the_athlete_pack_says_last_weigh_in_when_there_is_no_trend(paths: Paths, settings: Settings,
-                                                                    conn: sqlite3.Connection,
-                                                                    clock: FakeClock) -> None:
-    # Three weigh-ins: a trend starts. Uses conn without Garmin data.
-    _write_log(paths, [_row(date(2026, 10, 20), 70.0), _row(date(2026, 10, 21), 69.9),
-                     _row(date(2026, 10, 22), 70.1)])
-    _, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False, names=("athlete",))
-    assert "tendenza" in texts["athlete"]
-    _write_log(paths, [])  # the log is empty; athlete.yaml has no weight: fallback returns nothing
-    _, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False, names=("athlete",))
-    assert "tendenza" not in texts["athlete"]  # without weigh-ins, the profile has no weight line
+def test_a_log_without_a_valid_row_does_not_hide_garmin_and_its_problems_are_reported(
+        paths: Paths, settings: Settings, clock: FakeClock, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tools_mod, "key_file_status", lambda: _key("file"))
+    warm(paths, settings, clock)  # the fake Garmin's weekly weigh-ins are in the cache
+    (paths.config_dir / BODY_LOG_FILE).write_text("date,time,weight_kg,source,note\n2026-10-27,07:00,7.1,manual,\n",
+                                                  encoding="utf-8")
+    svc = CoachService(make_app(paths, settings, clock, Fetchers()))
+    problem = "body-log.csv: riga 2 non valida (weight_kg: 7.1 is outside the accepted range 20-300)"
+    r = svc.get_weight()
+    assert r["source"] == "garmin" and r["weigh_ins"] and "freshness" in r and r["problems"] == [problem]
+    brief = svc.get_daily_brief()
+    assert brief["body"]["source"] == "garmin" and any(problem in f for f in brief["flags"])

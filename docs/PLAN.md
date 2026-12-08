@@ -600,13 +600,14 @@ and, when applicable, `⚠ Served stale: <reason>` so the assistant can tell the
   - `get_athlete_profile(sections?: ["profile","zones","history","coach_notes"])` → `athlete.yaml` + auto fields + `history.md` + `coach-notes.md` (all by default)
   - `append_coach_note(text)` → writes only to `coach-notes.md`: appends a dated line so the coach can record an agreement ("from now on long run on Saturdays") that persists across chats. Local file only, never touches Garmin.
   - `get_coaching_state()` and `update_coaching_state(symptoms?, plan?, decisions?, confirm?)` → the short-term state of §11.3; the second write tool, local file only, per-section replace (an omitted section is kept, an empty one cleared, `confirm=true` re-dates an unchanged state). Neither touches Garmin nor returns `freshness`. `get_daily_brief` embeds the same object as `coaching_state`.
+  - `log_weigh_ins(entries, source=manual|withings)` → the third write tool: records weigh-ins (weight and body composition) in `body-log.csv`, local file only, all or nothing, safe to repeat (docs/BODY.md, D-099). Never touches Garmin or Withings, no `freshness`.
   - `get_range_summary(start, end, granularity=day|week, max_age_minutes?)`
   - `list_activities(start?, end?, type?, limit=20, max_age_minutes?)` (items carry `has_fit`),
     `get_activity(activity_id, include_splits=false, include_laps=false, include_series=false)` (FIT summary in `fit`
     with `fit_status`, see `FIT.md`)
   - `get_training_load(start, end, max_age_minutes?)` → load/ATL/CTL/TSB/ACWR series
   - `get_sleep(date, max_age_minutes?)`, `get_hrv(date, …)`, `get_body_battery(date, include_curve=false, …)`, `get_heart_rate(date, include_samples=false, …)`
-  - `get_weight(start, end, …)`, `get_hr_zones()`
+  - `get_weight(start, end, …)` (one source at a time: the body log, else Garmin, else `athlete.yaml`; no gate and no Garmin call when the body log answers, D-097), `get_hr_zones()`
   - `get_sync_status()` → the §6.7 object: history loaded?, cache age per tier, running job with progress and ETA, last jobs, cooldowns, key age; **never refreshes**
   - `refresh(tiers?: list, force?: bool, scope?: "tiers"|"history"|"fit")` → explicit reload ("I just synced my watch"), history backfill or FIT backfill; enqueues a background job and returns `{job_id}`; rate-limited to once per 5 min per tier
   - `cancel_job(job_id)`
@@ -871,8 +872,10 @@ decisions:
 ### Phase 7 — Body log (weight and body composition)
 The owner's weigh-ins come from a Withings scale whose free API is not available to this account, and the Personal
 API cannot write to Garmin. They are kept in `body-log.csv` in the profile folder, recorded from the chat or
-imported, and used by the packs, the tools and the dashboard. **Planned 2026-12-08, not started:** design and
-phases 7.0–7.5 in [PLAN-BODY.md](PLAN-BODY.md).
+imported, and used by the packs, the tools and the dashboard. **In progress:** phases 7.0–7.3 done 2026-12-08
+(the log and its CLI, metrics and packs, `log_weigh_ins` and the coaching rules; reference in
+[BODY.md](BODY.md)); 7.4 (dashboard card) and 7.5 (optional FIT export) are open. Design and phases in
+[PLAN-BODY.md](PLAN-BODY.md), to be folded into BODY.md at the end.
 
 ---
 

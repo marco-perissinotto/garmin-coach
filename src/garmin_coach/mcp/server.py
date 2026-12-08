@@ -232,19 +232,20 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
 
     @mcp.tool()
     def log_weigh_ins(entries: Annotated[list[dict[str, Any]], Field(description=(
-                          "1 to 200 weigh-ins, each with date (YYYY-MM-DD), weight_kg and optionally time (HH:MM),"
-                          " fat_pct, fat_mass_kg, muscle_mass_kg, bone_mass_kg, water_pct, bmi, visceral_fat,"
-                          " bmr_kcal, heart_rate_bpm, note."))],
+                          "1 to 200 weigh-ins. Each: date (YYYY-MM-DD) and weight_kg, plus what the scale gave: time "
+                          "(HH:MM, local), fat_pct, fat_mass_kg, muscle_mass_kg, bone_mass_kg, water_pct, bmi, "
+                          "visceral_fat, bmr_kcal, heart_rate_bpm, note (max 120 characters). Leave out what is not "
+                          "known; no other key."))],
                       source: Annotated[Literal["manual", "withings"], Field(description=(
-                          "'manual' when the athlete said the numbers, 'withings' when they were read from the"
-                          " Withings website."))] = "manual") -> dict[str, Any]:
-        """Record weigh-ins into the body log (body-log.csv, local profile file only, never contacts Garmin or
-        Withings). All or nothing: one invalid entry writes nothing and lists every one that failed, so the model
-        fixes them all at once. The same entry sent again is reported unchanged. Returns added/updated/unchanged
-        counts, the merged rows (at most 20), any [[old, new]] changes (the skill tells the coach to read them
-        back) and the last weigh-in as recorded. The body log is a CSV in the profile folder shared between
-        machines; every version written is backed up locally. Use it when the athlete says a weigh-in, when you
-        read the Withings website, or to rebuild the history from the website in batches of at most 200."""
+                          "manual = the athlete said the numbers; withings = read from the scale's account. For the "
+                          "whole call."))] = "manual") -> dict[str, Any]:
+        """Record weigh-ins (weight and body composition) in the athlete's body log, the local file body-log.csv.
+        Never contacts Garmin or Withings. Give the values exactly as stated or shown: never estimate, never fill a
+        missing measure. All or nothing: if any entry is not valid nothing is written and `invalid` lists each bad
+        entry (index, field, reason). Safe to repeat: a weigh-in already there is `unchanged`, one that completes or
+        corrects a stored one is `updated`. Returns the counts `added` / `updated` / `unchanged`, `rows` (at most
+        20, updated ones first, each with its `status` and, when updated, `changes` as column -> [old, new]: read a
+        replaced value back to the athlete) and `last_weigh_in`, the newest weigh-in now in the log."""
         return service.log_weigh_ins(entries, source)
 
     @mcp.tool()

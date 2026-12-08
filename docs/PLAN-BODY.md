@@ -271,6 +271,7 @@ Past-date briefs (`get_daily_brief(date=…)`) compute the block "as of" that da
   account).
 - Validation as in §2.1, plus: no future date. **All or nothing**: if any entry is invalid, nothing is written and
   the answer lists each invalid entry (`index`, field, reason) so the model can fix and resend.
+- *As built the answer differs in a few points: see the note under Phase 7.3 and D-099.*
 - Answer: `{"added": n, "updated": n, "unchanged": n, "rows": [...the merged rows of this call, at most 20, each
   `updated` one with its `changes` (old, new)...], "last_weigh_in": {...}, "file": "body-log.csv"}`. The skill
   tells the coach to read back to the athlete any replaced weight. No `freshness` (it never touches Garmin). Errors as `{"error":
@@ -435,7 +436,27 @@ Tests (`tests/test_mcp_tools.py`): valid batch; one invalid entry writes nothing
 maximum is refused; merge reported as `updated`; unreachable profile folder; concurrent calls; no Garmin call is
 made (fake client call count).
 
-**Accept (live, owner):** in Claude on the Mac, "registra la pesata di stamattina" records today's weigh-in read
+**Done 2026-12-08**, except the live acceptance below, which is the owner's. As built (D-099), where it differs from
+§7.1:
+- An invalid batch answers `{"error", "invalid": [{"index", "field", "reason"}]}`. A `source` key inside an entry and
+  a call `source` other than `manual` / `withings` are refused.
+- `rows` carries each row's `status` and `changes`, updated rows first, capped at 20 with `rows_more` and a `note`
+  (a replayed history can update a hundred rows: the replaced values must not fall off the list).
+- `last_weigh_in` is the newest weigh-in of the log after the write, not the last entry of the call.
+- The answer is a plain dict like the other write tools, not `_reply`: a missing Garmin key must not add `error` to
+  a write that succeeded.
+- The instructions pack grew by ~280 tokens (test limit 1 800 → 2 100). The mirror test now also finds tools named
+  `log_*` / `open_*` and checks that every reply field it lists is in the skill too.
+
+A review of 7.2 and 7.3 on the same day corrected three things committed with 7.2 (be6f556): the brief's "last
+weigh-in" is again the newest row as recorded (the trends keep using the accepted morning representatives, and the
+"old weigh-in" flag is raised on the last accepted day, `trend_date`); a log without a valid row is again not a
+source, so Garmin's weigh-ins still answer and the log's problems are reported beside them; mypy is clean again.
+
+Notes for 7.4: `metrics/body.summarize(rows, as_of)` has `last` (newest row), `trend_date` (last accepted day) and,
+with `include_flags=True`, the Italian flag sentences; `body.weigh_ins(conn, inputs)` returns `(rows, source)`.
+
+**Accept (live, owner), still to do:** in Claude on the Mac, "registra la pesata di stamattina" records today's weigh-in read
 from the Withings website; the same request again reports `unchanged`; "ricarica tutte le pesate" rebuilds a
 deleted log; on the Windows machine, after the folder synced, `/coach` quotes the new weigh-in.
 

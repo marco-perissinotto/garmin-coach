@@ -134,7 +134,7 @@ Flags (appended to the brief's flags):
 
 | Flag | Rule |
 |---|---|
-| Last weigh-in is old | more than 10 days ago; only when the source is the body log (Garmin's or a hand-written weight would flag forever) |
+| Last weigh-in is old | the last **accepted** weigh-in (the one the trend rests on) is more than 10 days old, so a newer reading excluded as an outlier does not hide it; only when the source is the body log (Garmin's or a hand-written weight would flag forever) |
 | Fast loss | slope ≤ −0.75 % of body weight per week; ≤ −1 % with stronger wording (a fuelling risk in training) |
 | Gain | slope ≥ +0.5 % per week |
 | Fluid swing | the last representative weight (today or yesterday) differs by ≥ 1.5 % from the day before's, both morning weigh-ins (an afternoon reading followed by a morning one is a kilo apart as a matter of course) |

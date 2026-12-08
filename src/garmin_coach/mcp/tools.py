@@ -50,6 +50,8 @@ MAX_PAYLOAD_CHARS = 60_000  # ~15k tokens: beyond this a tool answers with an er
 MAX_DAY_RANGE = 92  # get_range_summary(granularity=day), get_training_load
 MAX_WEEK_RANGE = 731  # get_range_summary(granularity=week), get_weight
 MAX_WEIGH_INS = 400  # get_weight: the newest ones when a range holds more
+MAX_WEIGH_IN_ROWS = 20  # log_weigh_ins: rows listed in the answer, updated ones first
+WEIGH_IN_SOURCES = ("manual", "withings")  # log_weigh_ins: said by the athlete / read from the scale's account
 MAX_ACTIVITIES = 100
 MAX_SPLITS = 40
 MAX_LAPS_OUT = 80  # get_activity(include_laps): more laps are cut and flagged with laps_more
@@ -326,41 +328,56 @@ class CoachService:
         log.info("coach note appended (%d chars)", len(note))
         return {"appended": line, "file": "coach-notes.md"}
 
-    # -- weigh-in recording (local file only, never touches Garmin, no freshness) ------------------------------------
+    # -- body log (local file only, never touches Garmin nor Withings) ----------------------------------------------
     @_safe
     def log_weigh_ins(self, entries: list[dict[str, Any]], source: str = "manual") -> dict[str, Any]:
-        """Record weigh-ins from the chat (§7.1 of docs/PLAN-BODY.md). ``date`` and ``weight_kg`` are required in
-        each entry; every column of §2.1 except ``source`` is accepted. All or nothing: a single invalid entry
-        writes nothing and lists every one that failed. The same entry sent again is reported unchanged."""
-        from ..body import add_rows, make_row
-
-        max_entries = self.app.settings.body.max_entries_per_call
-        if len(entries) < 1 or len(entries) > max_entries:
-            raise InputError(f"entries: 1 to {max_entries} weigh-ins per call, got {len(entries)}")
-        rows, errors, today = [], [], local_today(self.app.clock())
-        for i, e in enumerate(entries):
-            e = dict(e)
+        """Record weigh-ins in ``body-log.csv`` (docs/PLAN-BODY.md §7.1, D-099). All or nothing: when an entry is
+        not valid nothing is written and ``invalid`` lists every bad entry (index, field, reason). The answer is a
+        plain dict like the other write tools: no ``freshness``, and no key warning (a missing Garmin key must not
+        make a successful write look failed)."""
+        cap = self.app.settings.body.max_entries_per_call
+        if source not in WEIGH_IN_SOURCES:
+            raise InputError(f"source must be one of {', '.join(WEIGH_IN_SOURCES)}, got {source!r}")
+        if not isinstance(entries, list) or not 1 <= len(entries) <= cap:
+            n = len(entries) if isinstance(entries, list) else type(entries).__name__
+            raise InputError(f"entries must be a list of 1 to {cap} weigh-ins per call, got {n}: send several calls")
+        today = self._today()
+        rows: list[body_m.BodyRow] = []
+        invalid: list[dict[str, Any]] = []
+        for i, entry in enumerate(entries):
             try:
-                rows.append(make_row({"source": source, **e}, today))
-            except BodyLogError as exc:
-                errors.append({"index": i, "field": getattr(exc, "field", str(exc)), "reason": str(exc)})
-        if errors:
-            raise InputError(f"{len(errors)} weigh-in(s) not valid: " +
-                             "; ".join(f"#{e['index']} {e['field']}: {e['reason']}" for e in errors))
+                if not isinstance(entry, dict):
+                    raise body_m.BodyError("entry", "must be an object with at least date and weight_kg")
+                if "source" in entry:
+                    raise body_m.BodyError("source", "is set for the whole call by the tool's source argument")
+                rows.append(body_m.make_row({**entry, "source": source}, today))
+            except body_m.BodyError as exc:
+                invalid.append({"index": i, "field": exc.field, "reason": exc.reason})
+        if invalid:
+            shown = "; ".join(f"#{x['index']} {x['field']} {x['reason']}" for x in invalid[:5])
+            more = f"; and {len(invalid) - 5} more" if len(invalid) > 5 else ""
+            return {"error": f"{len(invalid)} of {len(entries)} weigh-ins are not valid, nothing was written "
+                             f"({shown}{more}): correct them and send the whole batch again", "invalid": invalid}
         try:
-            res = add_rows(self.app.paths, rows, self.app.clock(), keep_backups=self.app.settings.body.backups)
-        except ProfileUnavailable as exc:
-            return self._reply(None, error=str(exc))
-        out: dict[str, Any] = {**res.counts(), "last_weigh_in": rows[-1].as_dict() if rows else None,
-                               "file": BODY_LOG_FILE}
-        if res.backup:
-            out["backup"] = res.backup.name
-        if res.written:
-            out["rows"] = [r.row.as_dict() for r in res.results[:20]]
-        for r in res.results:
-            if r.status == "updated" and r.changes:
-                out.setdefault("changes", []).append({"date": r.row.date.isoformat(), **r.changes})
-        return self._reply(None, **out)
+            res = body_m.add_rows(self.app.paths, rows, self.app.clock(), keep_backups=self.app.settings.body.backups)
+        except BodyLogError as exc:  # unreadable log, busy lock, failed backup: the message says what to do
+            raise InputError(str(exc)) from None
+        # Rows that replaced a stored value first: they are what the coach must read back to the athlete.
+        order = {"updated": 0, "added": 1, "unchanged": 2}
+        listed = sorted(res.results, key=lambda r: order[r.status])
+        out: dict[str, Any] = {**res.counts(), "rows": [
+            {"status": r.status, **r.row.as_dict(), **({"changes": r.changes} if r.changes else {})}
+            for r in listed[:MAX_WEIGH_IN_ROWS]]}
+        if len(listed) > MAX_WEIGH_IN_ROWS:
+            hidden = listed[MAX_WEIGH_IN_ROWS:]
+            out["rows_more"] = len(hidden)
+            out["note"] = (f"{len(hidden)} more rows are not listed ({sum(r.status == 'updated' for r in hidden)} "
+                           "of them updated): get_weight shows them")
+        out["last_weigh_in"] = res.last.as_dict() if res.last else None
+        out["file"] = BODY_LOG_FILE
+        log.info("weigh-ins logged: added=%d updated=%d unchanged=%d source=%s", out["added"], out["updated"],
+                 out["unchanged"], source)
+        return out
 
     # -- coaching state (local file only, never touches Garmin) ----------------------------------------------------
     def _state_view(self, state: state_m.CoachingState | None, problems: list[str]) -> dict[str, Any]:
@@ -747,11 +764,12 @@ class CoachService:
         today = self._today()
         s, e = _range(start, end, today, MAX_WEEK_RANGE, 90)
         inputs = load_inputs(self.app.paths, today)
-        body_problems: list[str] = []
         with self._conn() as conn:
             fr = None if inputs.body.rows else self._fresh(conn, {Tier.E, Tier.C}, _max_age(max_age_minutes))
-            history, source, body_problems = body_m.weigh_ins(conn, inputs, None, e)
+            history, source = body_m.weigh_ins(conn, inputs, None, e)
         out: dict[str, Any] = {"start": s.isoformat(), "end": e.isoformat(), "source": source}
+        if inputs.body.problems:  # also when the log has no valid row and another source answers
+            out["problems"] = inputs.body.problems
         a = inputs.athlete
         if source == body_m.SOURCE_ATHLETE:
             out["weigh_ins"] = []
@@ -771,10 +789,6 @@ class CoachService:
         if summary is not None:
             summary.pop("weeks", None)
             out["summary"] = summary  # as of `end`, from the whole history (the trend needs what came before)
-        if source == body_m.SOURCE_LOG and inputs.body.problems:
-            out["problems"] = inputs.body.problems
-        elif body_problems and source != body_m.SOURCE_LOG:
-            out["problems"] = body_problems  # the log exists but every row is invalid: weigh_ins fell through
         return self._reply(fr, **out)
 
     @_safe

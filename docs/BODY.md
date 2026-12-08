@@ -25,13 +25,36 @@ that cannot be read is reported (`doctor`, `status`, the brief's flags) and kept
 | Withings' export (`weight.csv` of the account data export, free) | `garmin-coach body import weight.csv` (`--dry-run` first to see what changes) |
 | A copy of the log (a conflict copy, a backup, another machine's file) | `garmin-coach body import "body-log (1).csv"` |
 | The weigh-ins already in the Garmin cache, for the days the log lacks | `garmin-coach body import --from-garmin` |
-| From the chat | `log_weigh_ins` (Phase 7.3) |
+| From the chat | the coach calls `log_weigh_ins`: "registra la pesata", `/coach weigh` (below) |
 
 Imports are all or nothing (`--skip-invalid` takes the valid rows) and safe to repeat: weigh-ins already there are
 reported as `unchanged`. `garmin-coach body show [--days N] [--json]` lists the rows, `body remove DATE [TIME]`
 deletes one. Every version written is copied to `<app data>/backups/` (20 kept, `body.backups`), so
 `garmin-coach body restore` brings back the last state after a deletion or a bad edit; `restore --list` lists the
 copies, `restore NAME` puts back a given one.
+
+## Recording from the chat
+
+`log_weigh_ins(entries, source="manual")` is the third MCP tool that writes, like the other two only to a local
+profile file. It never contacts Garmin or Withings and its answer has no `freshness`.
+
+- `entries`: 1 to `body.max_entries_per_call` (200) objects with `date` and `weight_kg`, plus the columns above the
+  scale gave (`time`, `fat_pct`, `fat_mass_kg`, `muscle_mass_kg`, `bone_mass_kg`, `water_pct`, `bmi`, `visceral_fat`,
+  `bmr_kcal`, `heart_rate_bpm`, `note`). `source`, for the whole call: `manual` (the athlete said the numbers) or
+  `withings` (the assistant read them in the scale's account with its own browser tool).
+- **All or nothing.** If any entry is not valid (a value out of range, a future date, an unknown key, a `source`
+  inside an entry) nothing is written and the answer is `{"error": ..., "invalid": [{"index", "field", "reason"}]}`
+  with every bad entry, so the batch is corrected once and sent again.
+- **Answer:** `added` / `updated` / `unchanged` counts; `rows`, at most 20, the updated ones first, each with its
+  `status` and, when updated, `changes` as `column: [old, new]` (the coach reads a replaced value back to the
+  athlete); `rows_more` and a `note` when more rows were sent; `last_weigh_in`, the newest weigh-in now in the log;
+  `file`.
+- **Safe to repeat.** The merge is the one of the importers (PLAN-BODY §2.3), under the same lock and with the same
+  backups as the CLI. Rebuilding the history is the same call repeated in batches.
+
+What the coach does with it (`/coach weigh`, "registra la pesata", "ricarica tutte le pesate", after `/coach sync`)
+is in the skill (`.claude/skills/coach/SKILL.md`, section "Body data") and, for Claude Desktop, in the
+`instructions` pack; `tests/test_context.py` keeps the two in step.
 
 ## Where weight is shown
 
@@ -40,7 +63,7 @@ in `athlete.yaml`. The source is always named.
 
 | Where | What |
 |---|---|
-| Daily brief, section «Peso e composizione» (after «Recupero») | last weigh-in with its measures, trend, 7/28-day means, 28-day slope, W/kg, the 28-day composition comparison from morning weigh-ins; absent when there is no weight at all |
+| Daily brief, section «Peso e composizione» (after «Recupero») | last weigh-in (the newest one recorded, whatever its time of day) with its measures, trend, 7/28-day means, 28-day slope, W/kg, the 28-day composition comparison from morning weigh-ins; absent when there is no weight at all |
 | Brief flags | old last weigh-in (log only), fast loss, gain, fluid swing, lean share of a loss, excluded readings |
 | 28-day pack | weekly means of the last 4 weeks (weight, fat %, muscle mass), trend and slope, composition comparison |
 | Athlete pack | the trend weight, its date and source, in the profile line |

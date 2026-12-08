@@ -1,6 +1,6 @@
 ---
 name: coach
-description: Garmin endurance coach. Daily check-in from the garmin-coach MCP tools ("/coach"), weekly review ("/coach week"), next-week plan ("/coach plan"), race readiness ("/coach race <event>"), data status ("/coach status"), loading past FIT files ("/coach fit"), the local dashboard ("/coach dashboard"). Use when the user asks how to train today, how the week went, how a specific workout went, whether their Garmin data is up to date, or for the dashboard.
+description: Garmin endurance coach. Daily check-in from the garmin-coach MCP tools ("/coach"), weekly review ("/coach week"), next-week plan ("/coach plan"), race readiness ("/coach race <event>"), data status ("/coach status"), loading past FIT files ("/coach fit"), the local dashboard ("/coach dashboard"), recording weigh-ins ("/coach weigh"). Use when the user asks how to train today, how the week went, how a specific workout went, whether their Garmin data is up to date, for the dashboard, or to record their weight and body composition.
 ---
 
 # Garmin coach
@@ -54,7 +54,11 @@ the athlete agreed on the content.
   matter most for the next event, and anything under `watch`. Offer to turn a focus item into the plan. The page has
   a «Chiedi al coach» button that copies a finding: when the user pastes one, answer it with the usual tools.
 - `sync` / "I just synced my watch": `refresh(tiers=["A","B"], force=true)`, then `get_sync_status` until the job
-  is done, then the daily check-in.
+  is done, then the `weigh` step below when you have a browser tool, then the daily check-in.
+- `weigh` / "record my weigh-in": the weigh-ins the athlete states, or, when you have a browser tool and their
+  Withings session is open, the measurements on the Withings website newer than `body_log.last` (`get_sync_status`).
+  If you cannot browse, ask for the numbers. Record them as described under "Body data". garmin-coach itself never
+  contacts Withings.
 
 ## Session analysis (FIT)
 When the check-in assesses yesterday's key session, when the user asks about a specific workout, or during `week` for
@@ -82,20 +86,19 @@ it is `not_downloaded`, offer `/coach fit`.
 - Write at the end of the check-in or planning turn, once, after the athlete agreed; do not write on every message.
 
 ## Body data
-- The body block of the daily brief (`body`) is one more input: weight trend and composition in the daily check-in
-  when a flag is raised, always in `week` and `race`. Single impedance readings are not interpreted; the 28-day
-  comparison from morning weigh-ins is.
-- **Recording.** When the athlete states a weigh-in, or when you read one from the Withings website, call
-  `log_weigh_ins` with the values exactly as shown: never estimate, never fill a missing measure. Then say what the
-  tool recorded in one line, quoting any value it changed (the `updated` count and the `changes` list with `[old,
-  new]`). If the tool reports an entry is out of range, reread the page: do not adjust the number to make it pass.
-- **`/coach weigh` (Claude Code) / "registra la pesata" (Desktop).** If you have a browser tool and the athlete's
-  Withings session is open, read the latest measurements there and record the ones newer than `body_log.last`
-  (`get_sync_status`). If you cannot browse, ask the athlete for the numbers. garmin-coach itself never contacts
-  Withings.
-- **`/coach sync`** also does the `weigh` step when a browser tool is available, after the Garmin refresh.
-- **Rebuilding the history** ("ricarica tutte le pesate"): read the whole measurement history on the Withings website,
-  oldest first, and send it with `log_weigh_ins` in batches of at most 200; it is safe to repeat.
+- The `body` block of the brief is one more input: weight trend and composition in the daily check-in when a flag
+  about weight is raised, always in `week` and `race`. Its `source` says where the weight comes from (the body log,
+  Garmin or `athlete.yaml`). A single impedance reading is never interpreted; the 28-day comparison from morning
+  weigh-ins is. `get_weight` gives the weigh-ins of a range.
+- **Recording.** Call `log_weigh_ins` with the values exactly as stated or shown: never estimate, never fill a
+  missing measure. `source="withings"` when you read them from the scale's account, `"manual"` when the athlete said
+  them. Then say in one line what was recorded; when a row comes back as `updated`, read its `changes` (old → new)
+  back to the athlete.
+- If the answer has `invalid`, nothing was written: re-read each listed entry at its source (the page, or ask the
+  athlete) and send the whole batch again. Never adjust a number to make it pass.
+- **Rebuilding the history** ("reload all my weigh-ins"): read the whole measurement history on the Withings
+  website, oldest first, and send it in batches of at most 200; repeating is safe (`unchanged`). `last_weigh_in` in
+  the answer and `body_log` in `get_sync_status` show where the log stands.
 - Body values never go into the coaching state or the coach notes.
 
 ## What never goes into the state

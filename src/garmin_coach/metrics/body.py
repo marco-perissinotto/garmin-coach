@@ -174,15 +174,14 @@ def summarize(rows: Sequence[BodyRow], as_of: date, *, ftp: float | None = None,
     rows = [r for r in rows if r.date <= as_of]
     if not rows:
         return None
+    last = max(rows, key=lambda r: r.key)  # the newest weigh-in as recorded, whatever its time of day
     days = representative(rows, morning_window)
     accepted, excluded = screen(days, outlier_pct)
-    last = accepted[-1] if accepted else max(rows, key=lambda r: r.key)
-    out: dict[str, Any] = {"weigh_ins": len(rows), "last": last.row.as_dict(),
-                           "days_since_last": (as_of - last.date).days}
+    out: dict[str, Any] = {"weigh_ins": len(rows), "last": last.as_dict(), "days_since_last": (as_of - last.date).days}
     t = trend(accepted)
-    if t is not None:
+    if t is not None:  # always: the first day has no reference, so it is never excluded
         out["trend_kg"] = t
-        out["trend_date"] = accepted[-1].date.isoformat()
+        out["trend_date"] = accepted[-1].date.isoformat()  # the last accepted day: what the trends are based on
     m7 = _mean([d.kg for d in _window(accepted, as_of, 7)], MEAN7_MIN)
     m28 = _mean([d.kg for d in _window(accepted, as_of, 28)], MEAN28_MIN)
     prev28 = _mean([d.kg for d in _window(accepted, as_of, 28, 28)], MEAN28_MIN)
@@ -247,7 +246,13 @@ def flags(s: dict[str, Any], accepted: Sequence[DayWeight], as_of: date,
     return f
 
 
-def old_weigh_in_flag(days_since_last: int) -> str | None:
-    if days_since_last > OLD_WEIGH_IN_DAYS:
-        return f"Ultima pesata {days_since_last} giorni fa: le tendenze del peso non sono aggiornate"
-    return None
+def old_weigh_in_flag(s: dict[str, Any], as_of: date) -> str | None:
+    """Raised on the age of the last **accepted** weigh-in (``trend_date``), the one the trends rest on: a newer
+    reading excluded as an outlier does not make them current."""
+    age = (as_of - date.fromisoformat(s["trend_date"])).days if s.get("trend_date") else s["days_since_last"]
+    if age <= OLD_WEIGH_IN_DAYS:
+        return None
+    if age != s["days_since_last"]:
+        return (f"Ultima pesata accettata {age} giorni fa (le più recenti sono escluse come anomale): le tendenze "
+                "del peso non sono aggiornate")
+    return f"Ultima pesata {age} giorni fa: le tendenze del peso non sono aggiornate"

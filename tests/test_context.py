@@ -117,7 +117,7 @@ def test_daily_brief_full_data(full, paths: Paths, settings: Settings, clock: Fa
     assert "Lunghi nel weekend" in texts["athlete"]
     assert "get_daily_brief" in texts["coach-instructions"] and "Test Athlete" not in texts["coach-instructions"]
     # the full rules for clients without the /coach skill (Claude Desktop, a Project), D-090
-    assert fmt.approx_tokens(texts["coach-instructions"]) <= 2400  # grew with the body data section
+    assert fmt.approx_tokens(texts["coach-instructions"]) <= 2100  # 1 800 before the body-log rules (~280 tokens)
     # files written
     for n in render.PACKS:
         assert (paths.context_dir / f"{n}.md").exists()
@@ -296,12 +296,13 @@ def test_week_table_covers_four_weeks(full, paths: Paths, settings: Settings, cl
 SKILL = Path(__file__).resolve().parents[1] / ".claude" / "skills" / "coach" / "SKILL.md"
 # fields and values of the tool replies that the rules must name, beside every tool the skill names
 RULE_TOKENS = ("freshness", "history_loaded", "key_warning", "coaching_state", "plan_expired", "problems",
-                "body", "source", "entries", "body-log.csv", "log_weigh_ins",
-                "body_log", "body-log", "updated", "changes",
                "coach_notes_md", "symptoms", "plan", "decisions", "confirm=true", "since", "include_laps",
                "include_series", "zones", "intervals", "laps", "dynamics", "decoupling_pct",
                "first_to_last_speed_pct", "first_to_last_hr", "fit_status", "no_file", "parse_error", "disabled",
-               "skipped_type", "not_downloaded", 'scope="fit"', "history.md")
+               "skipped_type", "not_downloaded", 'scope="fit"', "history.md",
+               # body log (docs/PLAN-BODY.md §7.2): the brief block, the write tool's arguments and reply
+               "`body`", "`source`", 'source="withings"', '"manual"', "`updated`", "`changes`", "`invalid`",
+               "`unchanged`", "last_weigh_in", "body_log.last", "athlete.yaml", "at most 200|al massimo 200")
 
 
 @pytest.mark.parametrize("language", ["it", "en"])
@@ -311,10 +312,18 @@ def test_coach_instructions_mirror_the_skill(language: str) -> None:
 
     text = render.env().get_template("coach-instructions.md.j2").render(
         p=SimpleNamespace(athlete=SimpleNamespace(language=language)))
-    tools = set(re.findall(r"\b(?:get|list|update|append)_[a-z_]+\(?", SKILL.read_text(encoding="utf-8")))
+    skill = SKILL.read_text(encoding="utf-8")
+    tools = set(re.findall(r"\b(?:get|list|update|append|log|open)_[a-z_]+\(?", skill))
     tools = {t.rstrip("(") for t in tools} | {"refresh"}
-    assert {"get_daily_brief", "update_coaching_state", "append_coach_note", "get_activity"} <= tools
-    missing = [t for t in sorted(tools) + list(RULE_TOKENS) if t not in text]
+    assert {"get_daily_brief", "update_coaching_state", "append_coach_note", "get_activity", "log_weigh_ins",
+            "get_weight"} <= tools
+
+    def named(token: str, where: str) -> bool:  # "a|b": either wording (a phrase that differs by language)
+        return any(alt in where for alt in token.split("|"))
+
+    stale = [t for t in RULE_TOKENS if not named(t, skill)]
+    assert not stale, f"in RULE_TOKENS but no longer in SKILL.md: {stale}"
+    missing = [t for t in sorted(tools) + list(RULE_TOKENS) if not named(t, text)]
     assert not missing, f"named in SKILL.md but not in the {language} instructions: {missing}"
     assert "Maintainers" not in text  # the template comment is not rendered
 

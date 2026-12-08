@@ -30,3 +30,8 @@ context:
   state_stale_days: 7            # a coaching state older than this is flagged and confirmed with the athlete
 dashboard:
   auto_update: true              # rewrite <app data>/dashboard/index.html after every sync, once it exists
+body:                            # body-log.csv: weight and body composition (docs/PLAN-BODY.md)
+  morning_window: ["03:00", "12:00"]   # the day's representative weigh-in is the earliest in this window
+  outlier_pct: 3.0               # a weight this far from the recent median is left out of the trends and reported
+  backups: 20                    # local copies kept in <app data>/backups/ before each rewrite
+  max_entries_per_call: 200      # weigh-ins per log_weigh_ins call

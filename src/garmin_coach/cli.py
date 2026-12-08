@@ -1,5 +1,5 @@
 """garmin-coach command line (PLAN §6.1, §9.1): doctor, backfill, sync, normalize, status, jobs, context, fit,
-profile, mcp, install."""
+profile, body, mcp, install."""
 
 from __future__ import annotations
 
@@ -57,6 +57,8 @@ fit_cli = typer.Typer(no_args_is_help=True, help="FIT files: historical download
 app_cli.add_typer(fit_cli, name="fit")
 profile_cli = typer.Typer(no_args_is_help=True, help="Personal files: where they live, sharing them between machines.")
 app_cli.add_typer(profile_cli, name="profile")
+body_cli = typer.Typer(no_args_is_help=True, help="Weight and body composition: body-log.csv in the profile folder.")
+app_cli.add_typer(body_cli, name="body")
 
 
 class _LazyConsole:
@@ -658,6 +660,91 @@ def profile_unlink() -> None:
                       "linked.[/]")
     if res.backups:
         console.print(f"previous local versions kept as: {', '.join(res.backups)}", highlight=False)
+
+
+# -- body log (docs/PLAN-BODY.md): local file only, never contacts Garmin or Withings ------------------------------
+_BODY_SHOW = (("time", "time", 5), ("weight_kg", "kg", 6), ("fat_pct", "fat%", 5), ("fat_mass_kg", "fat kg", 6),
+              ("muscle_mass_kg", "muscle", 6), ("bone_mass_kg", "bone", 5), ("water_pct", "water%", 6),
+              ("bmi", "bmi", 5), ("visceral_fat", "visc", 5), ("bmr_kcal", "bmr", 5), ("heart_rate_bpm", "hr", 4),
+              ("source", "source", 15))
+
+
+@body_cli.command("show")
+def body_show(
+    days: Annotated[int, typer.Option("--days", help="Weigh-ins of the last N days; 0 = all.")] = 30,
+    json_: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
+) -> None:
+    """Print the weigh-ins of the body log. Offline: reads the local or shared profile folder only."""
+    from datetime import timedelta
+
+    from . import body as body_m
+    from .clock import local_today
+
+    a = _app()
+    today = local_today(a.clock())
+    log = body_m.load_body_log(a.paths, today)
+    rows = log.rows if days <= 0 else log.between(today - timedelta(days=days - 1), today)
+    path = a.paths.config_dir / body_m.BODY_LOG_FILE
+    if json_:
+        _utf8_stdout()
+        print(json.dumps({"file": str(path), "total": len(log.rows), "rows": [r.as_dict() for r in rows],
+                          "problems": log.problems}, ensure_ascii=False, indent=2))
+        return
+    if a.paths.shared_profile is not None and not a.paths.config_dir.is_dir():
+        err.print(f"[red]the shared profile folder {a.paths.config_dir} is not reachable[/]", highlight=False)
+        raise typer.Exit(1)
+    console.print(f"{path}: {len(log.rows)} weigh-ins" + ("" if days <= 0 else f", {len(rows)} in the last {days} "
+                  "days"), highlight=False)
+    if rows:
+        cols = [c for c in _BODY_SHOW if any(body_m.cell(r, c[0]) for r in rows)]
+        console.print("date        " + " ".join(f"{h:>{w}}" for _, h, w in cols), highlight=False)
+        for r in rows:
+            console.print(f"{r.date.isoformat()}  " + " ".join(f"{body_m.cell(r, c):>{w}}" for c, _, w in cols),
+                          highlight=False, markup=False)
+    for p in log.problems:
+        err.print(p, style="yellow", highlight=False, markup=False)
+
+
+@body_cli.command("add")
+def body_add(
+    date_: Annotated[str, typer.Argument(metavar="DATE", help="Day of the weigh-in, YYYY-MM-DD.")],
+    weight: Annotated[str, typer.Argument(metavar="WEIGHT_KG", help="Weight in kg, e.g. 72.4.")],
+    time_: Annotated[str | None, typer.Option("--time", help="Local time HH:MM.")] = None,
+    fat_pct: Annotated[str | None, typer.Option("--fat-pct", help="Body fat, % of the weight.")] = None,
+    fat_mass: Annotated[str | None, typer.Option("--fat-mass", help="Fat mass, kg.")] = None,
+    muscle: Annotated[str | None, typer.Option("--muscle", help="Muscle mass, kg.")] = None,
+    bone: Annotated[str | None, typer.Option("--bone", help="Bone mass, kg.")] = None,
+    water: Annotated[str | None, typer.Option("--water-pct", help="Body water, % of the weight.")] = None,
+    bmi: Annotated[str | None, typer.Option("--bmi", help="Body mass index.")] = None,
+    visceral: Annotated[str | None, typer.Option("--visceral", help="Visceral fat index of the scale.")] = None,
+    bmr: Annotated[str | None, typer.Option("--bmr", help="Basal metabolic rate, kcal/day.")] = None,
+    hr: Annotated[str | None, typer.Option("--hr", help="Standing heart rate, bpm.")] = None,
+    note: Annotated[str | None, typer.Option("--note", help="Free text, at most 120 characters.")] = None,
+    source: Annotated[str, typer.Option("--source", help="withings | withings-export | manual | garmin")] = "manual",
+) -> None:
+    """Record one weigh-in in the body log. Adding the same weigh-in again changes nothing; a value given again
+    replaces the stored one and is reported as old -> new."""
+    from . import body as body_m
+    from .clock import local_today
+    from .settings import ProfileUnavailable
+
+    a = _app()
+    values = {"date": date_, "time": time_, "weight_kg": weight, "fat_pct": fat_pct, "fat_mass_kg": fat_mass,
+              "muscle_mass_kg": muscle, "bone_mass_kg": bone, "water_pct": water, "bmi": bmi, "visceral_fat": visceral,
+              "bmr_kcal": bmr, "heart_rate_bpm": hr, "source": source, "note": note}
+    now = a.clock()
+    try:
+        row = body_m.make_row(values, local_today(now))
+        res = body_m.add_rows(a.paths, [row], now, keep_backups=a.settings.body.backups).results[0]
+    except (body_m.BodyLogError, ProfileUnavailable) as exc:
+        err.print(f"[red]{exc}[/]", highlight=False, markup=False)
+        raise typer.Exit(1) from None
+    stored = res.row
+    when = f"{stored.date.isoformat()} {stored.time}" if stored.time else stored.date.isoformat()
+    line = f"{res.status}: {when} {body_m.cell(stored, 'weight_kg')} kg"
+    if res.changes:
+        line += " (" + ", ".join(f"{k} {'' if o is None else o} -> {n}" for k, (o, n) in res.changes.items()) + ")"
+    console.print(line, highlight=False, markup=False)
 
 
 # -- client registration (PLAN §9.1) ------------------------------------------------------------------------------

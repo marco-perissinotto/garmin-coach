@@ -17,7 +17,8 @@ HOME_ENV_VAR = "GARMIN_COACH_HOME"
 CONFIG_FILES = ("athlete.yaml", "events.yaml")
 KNOWLEDGE_FILES = ("history.md", "coach-notes.md")
 STATE_FILE = "coaching-state.yaml"  # optional short-term coaching state (PLAN §11.3), not a required input
-PROFILE_FILES = (*CONFIG_FILES, *KNOWLEDGE_FILES, STATE_FILE, "settings.yaml")  # what `profile link` shares (D-085)
+BODY_LOG_FILE = "body-log.csv"  # optional weight and body-composition history (docs/PLAN-BODY.md)
+PROFILE_FILES = (*CONFIG_FILES, *KNOWLEDGE_FILES, STATE_FILE, BODY_LOG_FILE, "settings.yaml")  # shared by `profile link` (D-085)
 PROFILE_POINTER = "profile-path"  # one line in the app data dir: the folder that replaces <home>/config
 
 
@@ -86,6 +87,11 @@ class Paths:
     @property
     def fit_dir(self) -> Path:
         return self.home / "fit"
+
+    @property
+    def backups_dir(self) -> Path:
+        """Local copies of the body log before each rewrite: on this machine, never in the shared folder."""
+        return self.home / "backups"
 
     @property
     def settings_file(self) -> Path:
@@ -170,12 +176,22 @@ class DashboardSettings(_Model):
     auto_update: bool = True  # rewrite the page after every refresh that stored new data, once it exists
 
 
+class BodySettings(_Model):
+    """The body log (docs/PLAN-BODY.md)."""
+
+    morning_window: list[str] = Field(default_factory=lambda: ["03:00", "12:00"])  # the day's representative weigh-in
+    outlier_pct: float = 3.0  # a weight this far from the recent median is left out of the trends and reported
+    backups: int = 20  # local copies of body-log.csv kept in <app data>/backups/
+    max_entries_per_call: int = 200  # weigh-ins per log_weigh_ins call
+
+
 class Settings(_Model):
     sync: SyncSettings = Field(default_factory=SyncSettings)
     fit: FitSettings = Field(default_factory=FitSettings)
     optional_endpoints: OptionalEndpoints = Field(default_factory=OptionalEndpoints)
     context: ContextSettings = Field(default_factory=ContextSettings)
     dashboard: DashboardSettings = Field(default_factory=DashboardSettings)
+    body: BodySettings = Field(default_factory=BodySettings)
 
     def ttl_minutes(self, tier: str) -> int:
         return int(self.sync.ttl_minutes.get(tier, 60))

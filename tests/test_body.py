@@ -1,0 +1,312 @@
+"""The body log (body.py, docs/PLAN-BODY.md phase 7.1a): tolerant reading, validation, merge, atomic write,
+backups, the shared profile folder and the CLI. Offline: nothing here contacts Garmin or Withings."""
+
+from __future__ import annotations
+
+import json
+import threading
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fakes import FakeClock
+from typer.testing import CliRunner
+
+from garmin_coach import body, profile
+from garmin_coach.athlete import load_inputs
+from garmin_coach.body import BodyError, BodyLogError, add_rows, load_body_log, make_row, parse_text
+from garmin_coach.cli import app_cli
+from garmin_coach.settings import BODY_LOG_FILE, PROFILE_FILES, Paths, ProfileUnavailable
+
+runner = CliRunner()
+HEADER = ",".join(body.COLUMNS)
+
+
+def _today(clock: FakeClock) -> date:
+    return clock().astimezone().date()
+
+
+def _row(**kw: Any) -> body.BodyRow:
+    values = {"date": "2026-10-20", "weight_kg": 70.4, **kw}
+    return make_row(values, date(2026, 10, 28))
+
+
+def _file(paths: Paths) -> Path:
+    return paths.config_dir / BODY_LOG_FILE
+
+
+def _add(paths: Paths, clock: FakeClock, *rows: body.BodyRow) -> body.AddResult:
+    return add_rows(paths, rows, clock())
+
+
+# -- 1. round trip ----------------------------------------------------------------------------------------------------
+def test_round_trip_writes_the_documented_format(paths: Paths, clock: FakeClock) -> None:
+    res = _add(paths, clock, _row(date="2026-10-21", time="07:12", fat_pct="12,1", muscle_mass_kg=56.94, source="withings",
+                                  note="  dopo\nil lungo  "),
+               _row(date="2026-10-20", bmr_kcal=1650.4, heart_rate_bpm="58"))
+    assert res.written and res.counts() == {"added": 2, "updated": 0, "unchanged": 0}
+    text = _file(paths).read_bytes().decode("utf-8")
+    assert "\r" not in text and not text.startswith("﻿")
+    assert text.splitlines() == [
+        HEADER,
+        "2026-10-20,,70.4,,,,,,,,1650,58,manual,",
+        "2026-10-21,07:12,70.4,12.1,,56.94,,,,,,,withings,dopo il lungo",
+    ]
+    log = load_body_log(paths, _today(clock))
+    assert log.problems == [] and [r.key for r in log.rows] == [("2026-10-20", ""), ("2026-10-21", "07:12")]
+    assert log.rows[1].as_dict() == {"date": "2026-10-21", "time": "07:12", "weight_kg": 70.4, "fat_pct": 12.1,
+                                     "muscle_mass_kg": 56.94, "source": "withings", "note": "dopo il lungo"}
+    assert log.rows[0].as_dict()["bmr_kcal"] == 1650
+
+
+def test_derived_fat_values() -> None:
+    r = _row(fat_pct=12.5)
+    assert (r.fat_mass, r.fat_ratio, r.fat_free_mass_kg) == (8.8, 12.5, 61.6)
+    r = _row(fat_mass_kg=13.66, weight_kg=68.82)
+    assert (r.fat_ratio, r.fat_free_mass_kg) == (19.8, 55.16)
+    assert _row().fat_free_mass_kg is None
+
+
+# -- 2. loading never raises ------------------------------------------------------------------------------------------
+def test_missing_and_empty_file(paths: Paths, clock: FakeClock) -> None:
+    log = load_body_log(paths, _today(clock))
+    assert (log.rows, log.problems, log.exists) == ([], [], False)
+    _file(paths).write_text("", encoding="utf-8")
+    log = load_body_log(paths, _today(clock))
+    assert (log.rows, log.problems, log.exists, log.unreadable) == ([], [], True, None)
+
+
+def test_spreadsheet_edits_are_read(paths: Paths, clock: FakeClock) -> None:
+    """BOM, `;` with decimal commas, day-first dates, seconds, columns shuffled and one unknown column."""
+    text = ("﻿Weight_KG;Date;Time;Fat_Pct;Mood;Source\r\n"
+            "70,4;20/10/2026;07:12:40;12,1;bene;\r\n"
+            "\r\n"
+            "69,9;2026-10-21;;;stanco;withings\r\n")
+    _file(paths).write_bytes(text.encode("utf-8"))
+    log = load_body_log(paths, _today(clock))
+    assert log.problems == [] and log.extra_columns == ["Mood"]
+    a, b = log.rows
+    assert (a.date, a.time, a.weight_kg, a.fat_pct, a.source, a.extra) == (
+        date(2026, 10, 20), "07:12", 70.4, 12.1, "manual", {"Mood": "bene"})
+    assert (b.weight_kg, b.source, b.extra) == (69.9, "withings", {"Mood": "stanco"})
+
+    _add(paths, clock, _row(date="2026-10-22", weight_kg=70.0))  # a save keeps the unknown column
+    lines = _file(paths).read_text(encoding="utf-8").splitlines()
+    assert lines[0] == HEADER + ",Mood"
+    assert lines[1].endswith(",manual,,bene") and lines[2].endswith(",withings,,stanco")
+    assert lines[3].endswith(",manual,,")
+
+
+def test_broken_rows_are_reported_and_kept_on_rewrite(paths: Paths, clock: FakeClock) -> None:
+    text = (f"{HEADER}\n"
+            "2026-10-20,07:00,70.4,,,,,,,,,,manual,\n"
+            "2026-10-21,07:00,7.04,,,,,,,,,,manual,virgola sbagliata\n"
+            "ieri,,70.1,,,,,,,,,,manual,\n"
+            "2026-10-22,07:00,70.2,,,,,,,,,,manual,nota, con una virgola in più\n")
+    _file(paths).write_text(text, encoding="utf-8")
+    log = load_body_log(paths, _today(clock))
+    assert [r.date.day for r in log.rows] == [20, 22]
+    assert log.rows[1].note == "nota, con una virgola in più"  # an unquoted comma in the last column is recovered
+    assert log.problems == [
+        f"{BODY_LOG_FILE}: riga 3 non valida (weight_kg: 7.04 is outside the accepted range 20-300)",
+        f"{BODY_LOG_FILE}: riga 4 non valida (date: must be a date as YYYY-MM-DD, got 'ieri')",
+    ]
+    assert load_inputs(paths, _today(clock)).problems[-2:] == log.problems
+
+    _add(paths, clock, _row(date="2026-10-19", weight_kg=70.0))
+    lines = _file(paths).read_text(encoding="utf-8").splitlines()
+    assert [ln[:10] for ln in lines[1:4]] == ["2026-10-19", "2026-10-20", "2026-10-22"]
+    assert lines[3].endswith(',"nota, con una virgola in più"')
+    assert lines[4:] == ["2026-10-21,07:00,7.04,,,,,,,,,,manual,virgola sbagliata",
+                         "ieri,,70.1,,,,,,,,,,manual,"]  # kept as typed, after the valid rows
+    assert len(load_body_log(paths, _today(clock)).problems) == 2
+
+
+def test_many_broken_rows_are_summarised() -> None:
+    text = HEADER + "\n" + "\n".join(f"2026-10-{d:02d},,999,,,,,,,,,,manual," for d in range(1, 9))
+    log = parse_text(text, date(2026, 10, 28))
+    assert len(log.problems) == 6 and log.problems[-1] == f"{BODY_LOG_FILE}: altre 3 righe non valide"
+    assert len(log.kept) == 8
+
+
+@pytest.mark.parametrize("content", [b"peso,giorno\n70,ieri\n", b"date,weight_kg,date\n", b"\xff\xfe\x00garbage"])
+def test_an_unusable_file_is_reported_and_never_overwritten(paths: Paths, clock: FakeClock, content: bytes) -> None:
+    _file(paths).write_bytes(content)
+    log = load_body_log(paths, _today(clock))
+    assert log.unreadable and len(log.problems) == 1 and log.problems[0].startswith(BODY_LOG_FILE)
+    with pytest.raises(BodyLogError, match="fix it by hand"):
+        _add(paths, clock, _row())
+    assert _file(paths).read_bytes() == content and not paths.backups_dir.exists()
+
+
+# -- 3. validation ----------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("name", list(body.NUMBERS))
+def test_every_range_limit(name: str) -> None:
+    lo, hi, _ = body.NUMBERS[name]
+    for bad in (lo - 1 if lo >= 1 else lo - 0.1, hi + 1):
+        with pytest.raises(BodyError) as exc:
+            _row(**{name: bad})
+        assert exc.value.field == name and "outside the accepted range" in exc.value.reason
+    assert getattr(_row(**{name: lo}), name) == lo and getattr(_row(**{name: hi}), name) == hi
+
+
+@pytest.mark.parametrize(("values", "field_name"), [
+    ({"date": "2026-10-29"}, "date"),  # tomorrow for the fake clock
+    ({"date": ""}, "date"),
+    ({"weight_kg": None}, "weight_kg"),
+    ({"weight_kg": "settanta"}, "weight_kg"),
+    ({"weight_kg": True}, "weight_kg"),
+    ({"time": "7.12"}, "time"),
+    ({"time": "24:00"}, "time"),
+    ({"source": "scale"}, "source"),
+    ({"note": "x" * 121}, "note"),
+    ({"fat": 12}, "fat"),
+])
+def test_invalid_values_name_their_field(values: dict[str, Any], field_name: str) -> None:
+    with pytest.raises(BodyError) as exc:
+        _row(**values)
+    assert exc.value.field == field_name
+
+
+def test_values_are_rounded_and_redacted() -> None:
+    r = _row(weight_kg="70.456", fat_pct=12.36, bmr_kcal=1650.6, time="7:05", note="Bearer abcdefghijklmnopqrstuvwxyz0123")
+    assert (r.weight_kg, r.fat_pct, r.bmr_kcal, r.time) == (70.46, 12.4, 1651, "07:05")
+    assert r.note is not None and "abcdefghijklmnop" not in r.note
+
+
+# -- 4. merge (§2.3) --------------------------------------------------------------------------------------------------
+def test_same_key_completes_and_corrects_the_stored_row(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row(time="07:12", weight_kg=74.2, source="withings"))
+    res = _add(paths, clock, _row(time="07:12", weight_kg=72.4, fat_pct=12.1, source="withings")).results[0]
+    assert res.status == "updated" and res.changes == {"weight_kg": [74.2, 72.4], "fat_pct": [None, 12.1]}
+    res = _add(paths, clock, _row(time="07:12", weight_kg=72.4, source="withings")).results[0]
+    assert res.status == "unchanged" and res.row.fat_pct == 12.1  # empty values keep the stored ones
+    assert len(load_body_log(paths).rows) == 1
+
+
+def test_the_same_weigh_in_under_another_key_is_merged(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row(time="07:13", weight_kg=70.40))
+    res = _add(paths, clock, _row(time="07:12", weight_kg=70.43, muscle_mass_kg=56.9)).results[0]
+    assert res.status == "updated" and res.row.time == "07:12"  # the earlier time is kept
+    assert res.changes["time"] == ["07:13", "07:12"] and res.changes["weight_kg"] == [70.4, 70.43]
+    res = _add(paths, clock, _row(weight_kg=70.45)).results[0]  # dictated without a time: the same weigh-in
+    assert res.status == "updated" and res.row.time == "07:12" and res.changes == {"weight_kg": [70.43, 70.45]}
+    assert len(load_body_log(paths).rows) == 1
+
+
+def test_two_real_weigh_ins_of_one_day_stay_apart(paths: Paths, clock: FakeClock) -> None:
+    res = _add(paths, clock, _row(time="07:12", weight_kg=70.4), _row(time="07:20", weight_kg=70.4),
+               _row(time="19:30", weight_kg=71.2), _row(date="2026-10-21", weight_kg=70.4))
+    assert [r.status for r in res.results] == ["added"] * 4
+    assert [r.key for r in load_body_log(paths).rows] == [
+        ("2026-10-20", "07:12"), ("2026-10-20", "07:20"), ("2026-10-20", "19:30"), ("2026-10-21", "")]
+
+
+def test_replay_is_idempotent_and_does_not_touch_the_file(paths: Paths, clock: FakeClock) -> None:
+    history = [_row(date=f"2026-10-{d:02d}", time="07:00", weight_kg=70 + d / 10) for d in range(1, 15)]
+    assert _add(paths, clock, *history).counts()["added"] == 14
+    before, mtime = _file(paths).read_bytes(), _file(paths).stat().st_mtime_ns
+    clock.advance(minutes=5)
+    res = _add(paths, clock, *history)
+    assert res.counts() == {"added": 0, "updated": 0, "unchanged": 14} and not res.written
+    assert _file(paths).read_bytes() == before and _file(paths).stat().st_mtime_ns == mtime
+    assert not paths.backups_dir.exists()  # the first write had no previous file, the second wrote nothing
+
+
+# -- 5. writing -------------------------------------------------------------------------------------------------------
+def test_atomic_write_with_a_local_backup_of_the_previous_file(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row())
+    first = _file(paths).read_bytes()
+    res = _add(paths, clock, _row(date="2026-10-21"))
+    assert res.backup is not None and res.backup.parent == paths.backups_dir
+    assert res.backup.name.startswith("body-log.bak-") and res.backup.read_bytes() == first
+    assert not list(paths.config_dir.glob("*.tmp")) and not (paths.config_dir / "backups").exists()
+
+
+def test_backups_rotate(paths: Paths, clock: FakeClock) -> None:
+    for d in range(1, 8):
+        add_rows(paths, [_row(date=f"2026-10-{d:02d}")], clock(), keep_backups=3)  # same second: numbered names
+    names = [p.name for p in body.list_backups(paths)]
+    stamp = clock().astimezone().strftime("%Y%m%d-%H%M%S")
+    assert names == [f"body-log.bak-{stamp}-{n}.csv" for n in (4, 5, 6)]  # 6 backups made, the newest 3 kept
+    assert body.list_backups(paths)[-1].read_text(encoding="utf-8").count("\n") == 7  # header + 6 rows
+    add_rows(paths, [_row(date="2026-10-09")], clock(), keep_backups=0)
+    assert len(body.list_backups(paths)) == 3
+
+
+def test_concurrent_writers_lose_nothing(paths: Paths, clock: FakeClock) -> None:
+    errors: list[BaseException] = []
+
+    def worker(d: int) -> None:
+        try:
+            _add(paths, clock, _row(date=f"2026-10-{d:02d}", time="07:00"))
+        except BaseException as exc:  # noqa: BLE001 - surfaced by the assert below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(d,)) for d in range(1, 13)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == [] and len(load_body_log(paths).rows) == 12
+
+
+# -- 6. the shared profile folder -------------------------------------------------------------------------------------
+def test_the_log_travels_with_the_profile(paths: Paths, clock: FakeClock, tmp_path: Path) -> None:
+    assert BODY_LOG_FILE in PROFILE_FILES
+    _add(paths, clock, _row())
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    plan = profile.link(paths, drive / "coach")
+    assert BODY_LOG_FILE in plan.in_local and (drive / "coach" / BODY_LOG_FILE).is_file()
+    _add(paths, clock, _row(date="2026-10-21"))
+    assert len(load_body_log(paths).rows) == 2 and len(body.parse_text(
+        (paths.local_config_dir / BODY_LOG_FILE).read_text(encoding="utf-8")).rows) == 1  # writes go to the link
+
+    for name in ("body-log (1).csv", "body-log.bak-20261208-071200.csv", "body-log.csv.tmp"):
+        (drive / "coach" / name).write_text("x", encoding="utf-8")
+    assert profile.conflict_copies(drive / "coach") == ["body-log (1).csv"]
+
+
+def test_unreachable_shared_folder_refuses_the_write(paths: Paths, clock: FakeClock, tmp_path: Path) -> None:
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    profile.link(paths, drive / "coach")
+    (drive / "coach").rename(drive / "gone")
+    assert load_body_log(paths).problems == []  # the profile problem already says it
+    with pytest.raises(ProfileUnavailable):
+        _add(paths, clock, _row())
+    assert not (drive / "coach").exists()
+
+
+def test_inputs_carry_the_log(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row(), _row(date="2026-10-22", weight_kg=69.8))
+    inp = load_inputs(paths, _today(clock))
+    assert [r.weight_kg for r in inp.body.rows] == [70.4, 69.8] and inp.body.last() is inp.body.rows[-1]
+    assert [r.weight_kg for r in inp.body.between(date(2026, 10, 21), date(2026, 10, 28))] == [69.8]
+
+
+# -- 7. CLI -----------------------------------------------------------------------------------------------------------
+def test_cli_add_then_show(paths: Paths) -> None:
+    day = (date.today() - timedelta(days=1)).isoformat()
+    args = ["body", "add", day, "72.4", "--time", "07:12", "--fat-pct", "12.1"]
+    out = runner.invoke(app_cli, args)
+    assert out.exit_code == 0, out.output
+    assert out.output.strip() == f"added: {day} 07:12 72.4 kg"
+    out = runner.invoke(app_cli, args)
+    assert out.exit_code == 0 and out.output.strip() == f"unchanged: {day} 07:12 72.4 kg"
+    out = runner.invoke(app_cli, ["body", "add", day, "72,6", "--time", "07:12"])
+    assert out.output.strip() == f"updated: {day} 07:12 72.6 kg (weight_kg 72.4 -> 72.6)"
+
+    out = runner.invoke(app_cli, ["body", "show"])
+    assert out.exit_code == 0 and "1 weigh-ins" in out.output
+    assert day in out.output and "72.6" in out.output and "12.1" in out.output
+    data = json.loads(runner.invoke(app_cli, ["body", "show", "--json"]).output)
+    assert data["total"] == 1 and data["rows"][0]["fat_pct"] == 12.1 and data["problems"] == []
+
+
+def test_cli_add_rejects_bad_values(paths: Paths) -> None:
+    out = runner.invoke(app_cli, ["body", "add", "2026-10-20", "700"])
+    assert out.exit_code == 1 and "outside the accepted range" in out.output
+    assert not _file(paths).exists()

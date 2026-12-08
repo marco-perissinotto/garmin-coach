@@ -150,10 +150,18 @@ of them are idempotent and can be combined.
 | Garmin | `garmin-coach body import --from-garmin`: copies the rows of the cache's `weight` table for days that have no log row (`source = garmin`) | weight; composition only if Garmin has it |
 | A spreadsheet of the owner | `garmin-coach body import <file.csv>` with the log's column names | whatever columns it has |
 
-`body import` detects the format from the header: the log's own columns, or the Withings export (column names with
-the unit in parentheses, e.g. `Weight (kg)`, `Fat mass (kg)`, `Bone mass (kg)`, `Muscle mass (kg)`,
-`Hydration (kg)`, a `Date` with date and time). A header with a `lb` or `st` unit is refused with a clear message
-rather than guessed. `--dry-run` prints the counts (`added`, `updated`, `unchanged`, `invalid`) and writes nothing.
+`body import` detects the format from the header: the log's own columns, or the Withings export. **Verified on the
+owner's export (2026-12-08):** a zip with one CSV per data type; the weigh-ins are in `weight.csv`, comma-separated,
+UTF-8, newest first, header in the account's language:
+`Data,"Peso (kg)","Massa grassa (kg)","Massa ossea (kg)","Massa muscolare (kg)","Idratazione (kg)",Commenti`
+(the export's `README.txt` gives the English names: `Weight`, `Fat mass`, `Bone mass`, `Muscle mass`, `Hydration`,
+all in kg). `Data` is `"YYYY-MM-DD HH:MM:SS"`, local time; decimals use a dot; an empty cell is a measure not taken.
+Mapping: weight → `weight_kg`, fat mass → `fat_mass_kg`, bone → `bone_mass_kg`, muscle → `muscle_mass_kg`,
+hydration (kg) → `water_pct = hydration / weight × 100`, comment → `note`, `source = withings-export`. The export
+carries no fat %, BMI, visceral fat, BMR or heart rate. Recognise the columns by position *and* by the unit `(kg)`
+in the header, with the Italian and English names both accepted; any other unit (`lb`, `st`) is refused with a
+clear message rather than guessed. Rows `HH:MM:SS` exactly at `00:00:00` are old entries without a time: import
+them with an empty `time`. `--dry-run` prints the counts (`added`, `updated`, `unchanged`, `invalid`) and writes nothing.
 The import is all-or-nothing for the file: a file with invalid rows is refused unless `--skip-invalid` is given.
 
 ---
@@ -317,12 +325,12 @@ prints that warning and `--since` defaults to the day after the last Garmin weig
 ---
 
 ## 10. Open questions (answers go to DECISIONS.md)
-1. Does the Garmin weight path work now that the account has weigh-ins? Does `weight.all` still answer 400 (D-030),
-   and are the values kilograms or grams (D-014)?
-2. Does Withings offer the account data export to this account without a subscription? Exact file name, header,
-   date format and units of the weight file.
+1. ~~Does the Garmin weight path work?~~ **Yes** (2026-12-08, D-014/D-030 amended): `weight.all` answers, values
+   are grams, five weigh-ins with weight and BMI only (every composition field is null).
+2. ~~Does Withings offer the export?~~ **Yes, free**: see §3 for the file and its header.
 3. Which measures does the Withings website show for a Body Fit weigh-in, and with which units and precision?
-   Is the time shown to the minute?
+   Is the time shown to the minute? *Partly answered by the export: weight, fat mass, bone, muscle and hydration in
+   kg with two decimals, time to the second. The website may show more (fat %, BMI): to check on the Mac.*
 4. Does Garmin Connect's import page accept a FIT weight file, show the composition, and accept several
    `weight_scale` messages in one file?
 5. Is `os.replace` onto a Google Drive folder atomic on both machines (already open in D-088)?
@@ -339,7 +347,7 @@ prints that warning and `--since` defaults to the day after the last Garmin weig
    the same format; the owner (or the assistant on the Mac) lists the measures the website shows for one weigh-in.
 
 **Accept:** the five Garmin weigh-ins appear in `get_weight` with correct kilograms; Q1–Q3 are answered in
-DECISIONS.md.
+DECISIONS.md. **Done 2026-12-08** (Q3 partly, see §10).
 
 ### Phase 7.1a — The log: read, merge, write
 `body.py` (row model, tolerant load of §2.2, merge of §2.3, `add_rows` of §2.4 with lock, local backup and atomic
@@ -355,6 +363,13 @@ two concurrent `add_rows` (threads) lose no row.
 
 **Accept:** `garmin-coach body add 2026-12-08 72.4 --time 07:12 --fat-pct 12.1` then `body show` prints the row;
 running it twice reports `unchanged`; `git status` stays clean; ruff, mypy and pytest green.
+**Done 2026-12-08.** Implementation notes for the next phases: the row is a dataclass, not a pydantic model
+(`make_row` validates by hand, so every error names its column, and 4 000 rows load fast); an empty `source` in a
+hand-typed row is read as `manual`; a row with more cells than the header (an unquoted comma in the note) keeps the
+surplus in its last column instead of being rejected; a header without `date`/`weight_kg`, or a file that is not
+UTF-8, makes the log unreadable and `add_rows` refuses to overwrite it; backup rotation is already in (§2.4), only its
+CLI (`restore`) is left to 7.1b. The acceptance commands were run with `GARMIN_COACH_HOME` set to a temporary folder,
+so that no test weigh-in reached the owner's shared profile: do the same in every phase.
 
 ### Phase 7.1b — The log: import, restore, housekeeping
 `body import` (own format, Withings export, `--from-garmin`, `--dry-run`, `--skip-invalid`), `body remove`,

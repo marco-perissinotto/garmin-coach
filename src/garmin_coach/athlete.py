@@ -1,5 +1,5 @@
 """The owner's manual inputs: athlete.yaml, events.yaml, history.md, coach-notes.md and the optional
-coaching-state.yaml (PLAN §11).
+coaching-state.yaml (PLAN §11) and body-log.csv (docs/PLAN-BODY.md).
 
 Loading never raises: a missing or invalid file becomes an entry in ``Inputs.problems`` so packs and tools can say so.
 """
@@ -15,6 +15,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from . import profile
+from .body import BodyLog, load_body_log
 from .settings import Paths
 from .state import CoachingState, load_state
 
@@ -85,6 +86,7 @@ class Inputs:
     history_md: str | None = None
     coach_notes_md: str | None = None
     state: CoachingState | None = None
+    body: BodyLog = field(default_factory=BodyLog)  # loaded once here; consumers never parse the file again
     problems: list[str] = field(default_factory=list)
 
 
@@ -142,4 +144,6 @@ def load_inputs(paths: Paths, today: date | None = None) -> Inputs:
     inp.coach_notes_md = _read_text(cfg / "coach-notes.md", inp.problems)
     inp.state, state_problems = load_state(paths, today)
     inp.problems += state_problems
+    inp.body = load_body_log(paths, today)
+    inp.problems += inp.body.problems
     return inp

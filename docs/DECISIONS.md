@@ -42,6 +42,8 @@ re-seeing an identical body adds no snapshot.
 
 **D-014 Weight units.** The spec documents kilograms; Connect historically returns grams. Values < 1000 are
 treated as kg and stored as grams (`weight_g`, `muscle_mass_g`). To verify against real weigh-ins (none yet, see D-030).
+Verified 2026-12-08 on five weigh-ins entered in Garmin Connect: `weight.all` returns grams (`68800.0` for 68.8 kg)
+and the BMI; body fat, water, bone and muscle mass are null for weigh-ins typed on the website.
 
 ## Phase 1: sync behaviour
 
@@ -85,7 +87,8 @@ cascaded into ~50 single-day calls, after which Garmin answered 429 three times 
 (2 h cooldown on tier H). Fix: halving stops at 7 days; a 400 on a window ≤ 7 days marks the endpoint *rejected* for 7
 days (`endpoint_cap.cap_days = 0`), drops its remaining calls in the run, and counts as tombstoned, so the tier can still
 complete. After 7 days it is probed again. The 400 body is now logged (redacted, ≤ 200 chars) to learn the cause.
-Hypothesis: the account has no weigh-ins.
+Hypothesis: the account has no weigh-ins. Confirmed 2026-12-08: with weigh-ins in the account, `weight.all` answers
+200 with a list (the endpoint was no longer marked rejected), and the 7-day C refresh stored them.
 
 **D-031 Rate limit data point (§14 Q6).** The 429s arrived after ~195 calls in ~2 min, right after the 400 flood on a
 single endpoint, so this may be per-endpoint abuse protection rather than a global budget. No `Retry-After` was

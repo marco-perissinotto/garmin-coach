@@ -39,7 +39,7 @@ def payload(conn: sqlite3.Connection, paths: Paths, settings: Settings, *, clock
     today = local_today(now)
     inputs = load_inputs(paths, today)
     builder.ensure_metrics(conn, inputs, today, builder.inputs_mtime(paths.config_dir))
-    ctx = data_m.load(conn, inputs, today)
+    ctx = data_m.load(conn, inputs, today, settings.body)
     first, by_sport = data_m.sport_ctl(ctx)
     series = data_m.daily_series(ctx, first, by_sport)
     target = data_m.target_event(ctx)
@@ -57,9 +57,10 @@ def payload(conn: sqlite3.Connection, paths: Paths, settings: Settings, *, clock
         "series": series, "ctl_history": data_m.ctl_history(ctx), "weekly": data_m.weekly(ctx),
         "intensity": data_m.intensity(ctx), "consistency": data_m.consistency(ctx),
         "run": data_m.run_block(ctx), "bike": data_m.bike_block(ctx), "swim": data_m.swim_block(ctx),
-        "strength": data_m.strength(ctx), "health": data_m.health(ctx, series), "patterns": data_m.patterns(ctx),
+        "strength": data_m.strength(ctx), "health": data_m.health(ctx, series), "body": data_m.body_block(ctx),
+        "patterns": data_m.patterns(ctx),
         "event": data_m.event_compare(ctx), "years": data_m.years(ctx), "recent": data_m.recent(ctx),
-        "problems": inputs.problems, "freshness": _freshness(conn, now, freshness),
+        "problems": [*inputs.problems, *settings.body.problems], "freshness": _freshness(conn, now, freshness),
     }
     d["insights"] = insights_m.build(d)
     return d

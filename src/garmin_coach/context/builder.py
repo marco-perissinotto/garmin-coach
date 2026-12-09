@@ -11,14 +11,16 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from .. import body as body_log
 from .. import state as state_m
 from ..athlete import WEEKDAYS, Inputs
 from ..clock import Clock, local_today, system_clock
 from ..garmin.endpoints import REFRESH_TIERS
+from ..metrics import body as body_m
 from ..metrics import compute, fitness, recovery, sport
 from ..metrics import events as events_m
 from ..metrics import load as load_m
-from ..settings import STATE_FILE
+from ..settings import STATE_FILE, BodySettings
 from ..store import repo
 from ..sync.jobs import active_jobs
 from . import fmt
@@ -50,6 +52,7 @@ class ContextPack(BaseModel):
     rhr: dict[str, Any] | None = None
     body_battery: dict[str, Any] | None = None
     stress_yesterday: dict[str, Any] | None = None
+    body: dict[str, Any] | None = None  # weight and composition (docs/BODY.md); None = no weight at all
     activities_today: list[dict[str, Any]] = Field(default_factory=list)
     activities_yesterday: list[dict[str, Any]] = Field(default_factory=list)
     load: dict[str, Any] | None = None
@@ -144,13 +147,15 @@ def _short(acts: list[dict[str, Any]]) -> str:
 # -- build ----------------------------------------------------------------------------------------------------
 def build(conn: sqlite3.Connection, inputs: Inputs, *, clock: Clock = system_clock,
           freshness: Any | None = None, recent_n: int = 10, include_state: bool = True,
-          state_stale_days: int = 7) -> ContextPack:
-    """``include_state`` False leaves the coaching state out: it is current, not historical (past-date briefs)."""
+          state_stale_days: int = 7, body_settings: BodySettings | None = None) -> ContextPack:
+    """``include_state`` False leaves the coaching state out: it is current, not historical (past-date briefs).
+    The body block is computed as of the pack's day from the weigh-ins up to it."""
     now = clock()
     today = local_today(now)
     yesterday = today - timedelta(days=1)
+    body_settings = body_settings or BodySettings()
     pack = ContextPack(generated=now.astimezone().strftime("%Y-%m-%d %H:%M"), today=today.isoformat(),
-                       problems=list(inputs.problems), history_md=inputs.history_md,
+                       problems=[*inputs.problems, *body_settings.problems], history_md=inputs.history_md,
                        coach_notes_md=inputs.coach_notes_md)
     if include_state:
         pack.coaching_state = state_m.view(inputs.state, [p for p in inputs.problems if p.startswith(STATE_FILE)],
@@ -184,6 +189,7 @@ def build(conn: sqlite3.Connection, inputs: Inputs, *, clock: Clock = system_clo
     hrv_by = {h["date"]: h for h in hrvs}
 
     _athlete(pack, inputs, zones, acts, conn, today)
+    body_flags = _body(pack, inputs, conn, today, body_settings)
 
     # last night / today
     s = sleeps.get(today.isoformat())
@@ -257,7 +263,7 @@ def build(conn: sqlite3.Connection, inputs: Inputs, *, clock: Clock = system_clo
                             "phase": ev.phase, "focus": ev.focus, "sport": e.sport, "distance_km": e.distance_km,
                             "goal": e.goal, "priority": e.priority, "notes": e.notes})
 
-    _flags(pack)
+    _flags(pack, body_flags)
 
     # tables
     for n, target in ((7, pack.days7), (28, pack.days28)):
@@ -319,18 +325,56 @@ def _athlete(pack: ContextPack, inputs: Inputs, zones: list[dict[str, Any]], act
             for z in zones],
         "rest_hr_garmin": default.get("restingHeartRateUsed"),
     }
-    weight_db = conn.execute("SELECT date, weight_g FROM weight ORDER BY ts_gmt DESC LIMIT 1").fetchone()
-    weight = (f"{weight_db['weight_g'] / 1000:.1f} kg ({weight_db['date']}, Garmin)" if weight_db and weight_db[
-        "weight_g"] else (f"{a.weight_kg:g} kg (inserito a mano, {a.weight_date})" if a.weight_kg else None))
     pack.athlete = {
-        "name": a.name, "age": a.age_on(today), "sex": a.sex, "height_cm": a.height_cm, "weight": weight,
+        "name": a.name, "age": a.age_on(today), "sex": a.sex, "height_cm": a.height_cm, "weight": None,  # _body
         "sports": a.sports, "constraints": a.constraints,
         "availability": [(WEEKDAYS_FULL_IT[d], a.availability.get(d)) for d in WEEKDAYS if d in a.availability],
         "availability_notes": a.availability_notes, "language": a.advice_language, "units": a.units,
     }
 
 
-def _flags(pack: ContextPack) -> None:
+SOURCE_IT = {body_log.SOURCE_LOG: "registro delle pesate", body_log.SOURCE_GARMIN: "Garmin",
+             body_log.SOURCE_ATHLETE: "inserito a mano in athlete.yaml"}
+
+
+def _body(pack: ContextPack, inputs: Inputs, conn: sqlite3.Connection, today: date, bs: BodySettings) -> list[str]:
+    """``pack.body`` and the weight of the profile line, from the single accessor (docs/BODY.md, "Where weight is
+    shown"), as of ``today``. Returns the body flags."""
+    rows, source = body_log.weigh_ins(conn, inputs, None, today)
+    if source is None:
+        return []
+    label = SOURCE_IT[source]
+    if source == body_log.SOURCE_ATHLETE:
+        a = inputs.athlete
+        when = a.weight_date
+        if when is not None and when > today:  # a past-date brief: that weight was written for a later day
+            return []
+        kg = fmt.dec(a.weight_kg, 1)  # as the brief's section and the dashboard show it
+        pack.athlete["weight"] = f"{kg} kg ({label}" + (f", {fmt.ddmm(when)})" if when else ")")
+        pack.body = {"source": source, "source_label": label, "last": {"date": when.isoformat() if when else None,
+                                                                      "weight_kg": a.weight_kg}}
+        if when is not None:
+            pack.body["days_since_last"] = (today - when).days
+        return []
+    s = body_m.summarize(rows, today, ftp=inputs.athlete.ftp, own_log=source == body_log.SOURCE_LOG,
+                         morning_window=bs.morning_window,
+                         outlier_pct=bs.outlier_pct, include_flags=True)
+    if s is None:  # a past-date brief before the first weigh-in
+        return []
+    flags: list[str] = s.pop("flags")
+    old = body_m.old_weigh_in_flag(s, today) if source == body_log.SOURCE_LOG else None
+    if old:
+        flags.insert(0, old)
+    for i, w in enumerate(s["weeks"]):
+        start = date.fromisoformat(w["start"])
+        w["label"] = f"{fmt.day_label(start)}–{fmt.day_label(min(start + timedelta(days=6), today))}" + (
+            " (in corso)" if i == 0 else "")
+    pack.body = {"source": source, "source_label": label, **s}
+    pack.athlete["weight"] = f"{fmt.dec(s['trend_kg'], 1)} kg (tendenza al {fmt.ddmm(s['trend_date'])}, {label})"
+    return flags
+
+
+def _flags(pack: ContextPack, body_flags: list[str] | None = None) -> None:
     f = pack.flags
     if pack.sleep is None:
         f.append("Nessun dato di sonno per stanotte (orologio non ancora sincronizzato?)")
@@ -378,6 +422,7 @@ def _flags(pack: ContextPack) -> None:
             due = date.fromisoformat(d["decide_by"])
             when = "entro oggi" if due == today else f"scaduta il {fmt.ddmm(due)}"
             f.append(f"Decisione in sospeso {when}: {d['question']}")
+    f.extend(body_flags or [])
     if pack.problems:
         f.append("File personali: " + "; ".join(pack.problems))
 

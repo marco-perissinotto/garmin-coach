@@ -24,9 +24,14 @@ fit:                             # original FIT files (docs/FIT.md); replaces th
   series_points: 48              # points of the coarse intensity profile
 optional_endpoints: {nutrition: false, womens_health: false, hydration: true, spo2: true}
 context:
-  daily_token_budget: 3500       # includes the coaching state (at most ~1 000 tokens)
+  daily_token_budget: 3700       # includes the coaching state (at most ~1 000 tokens) and the weight block
   weekly_token_budget: 6000
   recent_activities: 10
   state_stale_days: 7            # a coaching state older than this is flagged and confirmed with the athlete
 dashboard:
   auto_update: true              # rewrite <app data>/dashboard/index.html after every sync, once it exists
+body:                            # body-log.csv: weight and body composition (docs/BODY.md)
+  morning_window: ["03:00", "12:00"]   # the day's representative weigh-in is the earliest in this window
+  outlier_pct: 3.0               # a weight this far from the recent median is left out of the trends and reported
+  backups: 20                    # a copy of every version written, in <app data>/backups/
+  max_entries_per_call: 200      # weigh-ins per log_weigh_ins call

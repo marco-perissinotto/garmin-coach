@@ -48,6 +48,7 @@ def env() -> Environment:
                            lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined,
                            autoescape=False)  # noqa: S701 - Markdown for an LLM, not HTML
         _env.filters["ddmm"] = fmt.ddmm
+        _env.filters["dec"] = fmt.dec  # body numbers: one rounding rule with the dashboard (fmt.half_up)
     return _env
 
 
@@ -65,7 +66,7 @@ def build_and_render(conn: sqlite3.Connection, paths: Paths, settings: Settings,
     builder.ensure_metrics(conn, inputs, today, builder.inputs_mtime(paths.config_dir))
     pack = builder.build(conn, inputs, clock=clock, freshness=freshness,
                          recent_n=settings.context.recent_activities,
-                         state_stale_days=settings.context.state_stale_days)
+                         state_stale_days=settings.context.state_stale_days, body_settings=settings.body)
     texts = {n: render(pack, n) for n in (PACKS if write else names)}
     if write:
         out = paths.context_dir

@@ -99,3 +99,75 @@ Other indicators:
 Days to each future event and a phase by weeks out: **base** ≥ 12 weeks, **build** 4–12, **peak** 2–4,
 **taper** < 2, **race week** ≤ 7 days, **race day** 0. Each phase comes with a one-line generic focus; the coach adapts
 it to the athlete's rules and constraints.
+
+## Weight and body composition (`metrics/body.py`, docs/BODY.md)
+
+Heuristics over the weigh-ins of **one source**: the body log (`body-log.csv`) when it has a valid row, else Garmin's
+weigh-ins in the cache, else the weight written in `athlete.yaml` (a single value: no trend). Sources are never
+mixed. Everything is computed "as of" the day of the pack, from the rows up to it, so a past-date brief shows the
+numbers of that day. Thresholds are named constants in `metrics/body.py`.
+
+**Rounding.** Every body number shown is rounded half away from zero on its shortest decimal form (`context/fmt.half_up`
+and `fmt.dec`, the Jinja filter `dec`, `insights.n_it`; the page's `nf` does the same), so the brief, the packs, the
+flags and the dashboard show the same value the same way: 70.05 is 70.1 everywhere, and a zero carries no sign. Shown
+as stored instead: the measures of the «Ultima pesata» line and the weight of the «senza nota» line.
+
+- **Representative weigh-in of a day:** the earliest one with a time inside `body.morning_window` (default
+  03:00–12:00, "morning"); else the earliest with a time; else the one without a time. Only representative weights
+  enter the metrics below; the other readings of the day stay in the log and in `get_weight`.
+- **Outlier guard:** a representative weight more than `body.outlier_pct` (3 %) away from the median of the previous
+  7 representative weights *of the last 14 days* is excluded from every metric and reported (somebody else on the
+  scale, a misread value). With fewer than 3 such weights there is no guard. The reference counts excluded days too
+  (D-098): a single wrong reading cannot move a median of 7, and a real change (a holiday, a cut) is accepted again
+  from the 5th weigh-in instead of being excluded for good.
+- **Trend:** gap-aware exponential smoothing, `trend_t = trend_{t−1} + (w_t − trend_{t−1}) × (1 − e^(−Δdays/7))`,
+  started at the first accepted weight. It lags a steady change by about a week of that change.
+- **Means:** 7 and 28 days, from at least 3 and 8 accepted values.
+- **Slope:** least-squares line over the accepted values of the last 28 days (at least 8 values over at least 14
+  days), in kg/week and in % of the window's mean weight per week.
+- **Composition:** bio-impedance moves with hydration and time of day, so single readings are never interpreted.
+  28-day means of fat %, fat mass, fat-free mass, muscle mass and water %, **from morning weigh-ins only**, against
+  the previous 28 days; a measure with fewer than 8 values in either window is left out. Fat % comes from fat mass
+  and the reverse when only one is given; fat-free mass = weight − fat mass.
+- **Change of weight, fat and lean** (`change` in the summary): when the composition has both fat mass and fat-free
+  mass, `fat_kg` and `lean_kg` are the differences of the 28-day means (morning weigh-ins of the two composition
+  windows, 8 values at least in each); `weight_kg` is their sum, so the split and the total come from the same
+  weigh-ins (fat-free mass = weight − fat mass, the sum is the change of their mean weight). It is present only when
+  |`weight_kg`| ≥ 1.0 kg. `fat_share` and `lean_share` (0–1, summing to 1) are given only when both differences have
+  the sign of the total; when one went the other way a share would be below 0 or above 1 and the two changes in kg
+  say it instead. These are the scale's estimates.
+- **Power to weight:** `athlete.yaml ftp / trend`.
+- **Weekly means** (28-day pack): the last 4 calendar weeks (Monday first, the current one in progress), newest first;
+  the weight is the mean of the accepted representative weights, fat % and muscle mass of the morning ones, each
+  rounded to one decimal by the rounding rule above. The table is `| Settimana | Giorni | Peso medio | Grasso % |
+  Muscoli kg |`, where `Giorni` counts the days with an accepted weigh-in, and a footnote says what a day's weight is
+  (its first morning weigh-in, else the first with a time, else the one without) and that excluded readings do not
+  count.
+
+Flags (appended to the brief's flags):
+
+| Flag | Rule |
+|---|---|
+| Last weigh-in is old | the last **accepted** weigh-in (the one the trend rests on) is more than 10 days old, so a newer reading excluded as an outlier does not hide it; only when the source is the body log (Garmin's or a hand-written weight would flag forever) |
+| Fast loss | slope ≤ −0.75 % of body weight per week; ≤ −1 % with stronger wording (a fuelling risk in training) |
+| Gain | slope ≥ +0.5 % per week |
+| Fluid swing | the last representative weight (today or yesterday) differs by ≥ 1.5 % from the day before's, both morning weigh-ins (an afternoon reading followed by a morning one is a kilo apart as a matter of course); the flag quotes the newer weigh-in's note when it has one |
+| Lean share of a loss | the `change` above is a loss (`weight_kg` < 0) and either `lean_share` ≥ 0.40, or the fat mass went up while the weight went down (no share: all of the loss, and more, is fat-free). Sentences: «Calo di peso di 1.5 kg in 28 giorni (pesate del mattino), 45% massa magra secondo la bilancia (da confermare: la bioimpedenza risente dell'idratazione)»; with the fat up: «…: massa magra -1.6 kg, massa grassa +0.4 kg secondo la bilancia, quindi tutto di massa magra…». The 28-day pack words the same two cases |
+| Excluded readings | outliers in the last 14 days, with their number |
+
+**Unexplained weigh-in** (`unexplained` in the summary, a line of the brief's section, not a flag; only when the
+source is the body log): today's representative weigh-in, when it is a morning one, is accepted and has no `note`,
+is unusually far from the recent mornings. The reference (`ref_kg`) is the median of the last 3 accepted morning
+weights of the 7 days before it (at least 2): close in time, so a steady loss or the first weigh-in after weeks away
+is not "something different", and one odd morning does not move it. "Unusually far": at least `NOTE_ASK_PCT` (1.2 %
+of body weight, on the percentage rounded to two decimals) and at least twice the standard deviation of the same
+deviation over the athlete's own last 28 days (8 values at least, days with a note left out), so a weight that
+swings by a kilo every day is not asked about every other morning. Simulated on 140 days with a day-to-day noise
+of 0.3 to 0.7 kg, stable or losing up to 0.75 kg a week: 1 to 8 % of the days with daily weigh-ins, up to 18 %
+weighing every other day during the fastest loss. A single +1.0 kg morning is asked about in roughly two cases
+out of three at 0.3 kg of noise, one in three at 0.5 kg: it is a prompt for the unusual, not a detector. It carries `date`, `time` and `weight_kg` of
+the stored row, `ref_kg`, `delta_kg` and `pct` (weigh-in minus reference); the coach asks what was different and
+records the answer as that weigh-in's note (D-101). A note is context: it never changes a metric and never excludes
+a weigh-in.
+
+Problems of the file itself (unreadable rows, a broken header) are reported with the other personal files.

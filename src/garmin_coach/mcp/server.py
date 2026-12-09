@@ -24,8 +24,10 @@ from .tools import CoachService
 log = logging.getLogger(__name__)
 
 INSTRUCTIONS = """Local Garmin Connect data of one athlete (the user), cached on this machine and refreshed on demand.
-Start a coaching conversation with get_daily_brief and get_athlete_profile; use get_events for planning. Every data
-tool returns a `freshness` object: if `stale` is true or `history_loaded` is false, tell the user before advising.
+Start a coaching conversation with get_daily_brief and get_athlete_profile; use get_events for planning. The tools
+that read Garmin data return a `freshness` object (get_weight only when it falls back to Garmin: the body log answers
+locally; the write tools never): if `stale` is true or `history_loaded` is false, tell the user before advising.
+Weight and body composition: get_weight reads the weigh-ins, log_weigh_ins records them in the athlete's body log.
 Readiness is a local heuristic, not Garmin's Training Readiness. Units: distances in metres (or km when the field name
 says so), durations in seconds (or as stated), heart rate in bpm, power in watts, HRV in ms. Pack texts are Italian.
 Per-activity FIT data (laps, intervals, HR/power zones, dynamics, decoupling) is in `get_activity.fit` when `fit_status`
@@ -33,7 +35,7 @@ is `ok`; `refresh(scope="fit")` loads the past. The athlete's personal files may
 machines: when the brief flags it as not reachable or with conflict copies, or a reply carries `key_warning`, tell
 the user before advising. Unless you were already given the garmin-coach coaching rules (the /coach skill in Claude
 Code, or a Claude Project with these instructions), read them first with get_context_pack(name="instructions") and
-follow them: they say when to record the coaching state and how to analyse a session."""
+follow them: they say when to record the coaching state, how to analyse a session and how to record weigh-ins."""
 
 MaxAge = Annotated[int | None, Field(
     description="Maximum acceptable cache age in minutes. Omit for the default TTL; 0 forces a refresh from Garmin "
@@ -121,7 +123,8 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
     def get_daily_brief(date: DateArg = None, max_age_minutes: MaxAge = None) -> dict[str, Any]:
         """Today's coaching brief: flags, readiness heuristic (0-100 with reasons), last night's sleep (score,
         stages), HRV vs normal range, resting HR vs 7-day average, Body Battery, yesterday's stress, today's and
-        yesterday's activities, training load (ATL/CTL/TSB/ACWR) and the next events. Call it first in every
+        yesterday's activities, training load (ATL/CTL/TSB/ACWR), the `body` block (weight, trend, composition and
+        `unexplained`, a weigh-in far from the recent ones without a note) and the next events. Call it first in every
         coaching conversation. Refreshes activities and today's wellness from Garmin when older than 60 min."""
         return service.get_daily_brief(date, max_age_minutes)
 
@@ -144,7 +147,8 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
             "daily | weekly | 7d | 28d | athlete | events | recent | instructions"))],
                          max_age_minutes: MaxAge = None) -> dict[str, Any]:
         """A ready-made Markdown summary (Italian): daily = today's brief, 7d/28d/weekly = day-by-day tables, weekly
-        totals by sport, HR-zone distribution and efficiency trends, athlete = profile + history + rules, recent =
+        totals by sport, HR-zone distribution and efficiency trends (the 28-day pack also has a weekly weight table),
+        athlete = profile + history + rules, recent =
         last 10 activities, instructions = the coaching preamble."""
         return service.get_context_pack(name, max_age_minutes)
 
@@ -223,9 +227,34 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
 
     @mcp.tool()
     def get_weight(start: StartArg = None, end: EndArg = None, max_age_minutes: MaxAge = None) -> dict[str, Any]:
-        """Weigh-ins (kg, body fat %, muscle mass kg) in a range, default last 90 days; falls back to the weight the
-        athlete wrote in athlete.yaml when Garmin has none."""
+        """Weigh-ins in a range (default last 90 days) with every measure the scale gave (kg, fat %, fat/muscle/bone
+        mass kg, water %, BMI...), plus a summary as of `end`: trend weight, 7/28-day means, 28-day slope, 28-day
+        composition means from morning weigh-ins against the previous 28 days, W/kg, readings excluded as outliers.
+        `source` says where they come from, one source at a time: the body log (body-log.csv, read locally, no
+        Garmin call), else Garmin's weigh-ins, else the weight written in athlete.yaml."""
         return service.get_weight(start, end, max_age_minutes)
+
+    @mcp.tool()
+    def log_weigh_ins(entries: Annotated[list[dict[str, Any]], Field(description=(
+                          "From 1 up to the configured maximum (200 by default) weigh-ins. Each: date (YYYY-MM-DD) and weight_kg, plus what the scale gave: time "
+                          "(HH:MM, local), fat_pct, fat_mass_kg, muscle_mass_kg, bone_mass_kg, water_pct, bmi, "
+                          "visceral_fat, bmr_kcal, heart_rate_bpm, note (what was different that day, the athlete's "
+                          "words, max 120 characters). Leave out what is not known; no other key. A weigh-in already "
+                          "in the body log gets a note by sending its date, time and weight_kg exactly as stored, "
+                          "with the note (not Garmin's weigh-ins: the first row written makes the log the source "
+                          "of every trend)."))],
+                      source: Annotated[Literal["manual", "withings"], Field(description=(
+                          "manual = the athlete said the numbers; withings = read from the scale's account. For the "
+                          "whole call."))] = "manual") -> dict[str, Any]:
+        """Record weigh-ins (weight and body composition) in the athlete's body log, the local file body-log.csv.
+        Never contacts Garmin or Withings. Give the values exactly as stated or shown: never estimate, never fill a
+        missing measure. All or nothing: if any entry is not valid nothing is written and `invalid` lists each bad
+        entry (index, field, reason). Safe to repeat: a weigh-in already there is `unchanged`, one that completes or
+        corrects a stored one is `updated`. Returns the counts `added` / `updated` / `unchanged`, `rows` (at most
+        20, updated ones first, each with its `status` and, when updated, `changes` as column -> [old, new]: read a
+        replaced value back to the athlete), `rows_more` (how many rows are not listed, with a `note`: get_weight
+        shows them), `last_weigh_in`, the newest weigh-in now in the log, and `file`, the log's file name."""
+        return service.log_weigh_ins(entries, source)
 
     @mcp.tool()
     def get_hr_zones() -> dict[str, Any]:
@@ -274,7 +303,8 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
                            "Open the page in the default browser of this machine."))] = True,
                        max_age_minutes: MaxAge = None) -> dict[str, Any]:
         """Rebuild the athlete's local dashboard (one HTML page: form and load, the target event against past
-        seasons, volume and intensity, run/bike/swim trends, health and sleep, the agreed plan, recent activities)
+        seasons, volume and intensity, run/bike/swim trends, health and sleep, the weight card, the agreed plan, recent
+        activities)
         and open it in the browser. Returns the file path and the page's findings: `summary`, `insights` grouped as
         strong / down / focus / watch, and `patterns` from the athlete's own history. Use it when the user asks for
         the dashboard, and discuss the findings with them; never contacts Garmin beyond the usual daily refresh."""
@@ -284,7 +314,7 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
     def get_sync_status() -> dict[str, Any]:
         """State of the local Garmin cache: whether history is loaded, age of each data tier vs its TTL,
         the running sync job with progress (calls_done/calls_planned) and ETA, recent jobs, cooldowns and last
-        error, `fit` (FIT files: ok / pending / no file / parse errors, disk use, running FIT job), `profile` (the
+        error, `body_log` (the weigh-in log: rows, first and last date), `fit` (FIT files: ok / pending / no file / parse errors, disk use, running FIT job), `profile` (the
         folder of the personal files, whether it is shared between machines and reachable, conflict copies) and
         `key_warning` (set when the Garmin key is about to expire). Use it to answer "is my data up to date /
         loaded?". Never contacts Garmin."""
@@ -335,6 +365,12 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
                   description="The current short-term coaching state (coaching-state.yaml).")
     def knowledge_state() -> str:
         return service.knowledge_text("coaching-state")
+
+    @mcp.resource("garmin-coach://knowledge/body-log", name="body-log", mime_type="text/csv",
+                  description="The weigh-in history (body-log.csv): weight and body composition, one row per "
+                              "weigh-in.")
+    def knowledge_body_log() -> str:
+        return service.knowledge_text("body-log")
 
     @mcp.resource("garmin-coach://status", name="status", mime_type="application/json",
                   description="Sync status: history loaded, cache age per tier, running job progress.")

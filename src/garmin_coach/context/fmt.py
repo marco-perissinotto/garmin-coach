@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date
+from decimal import ROUND_HALF_UP, Decimal
 
 WEEKDAYS_IT = ("lun", "mar", "mer", "gio", "ven", "sab", "dom")
 
@@ -80,6 +82,26 @@ def num(v: float | None, decimals: int = 0, signed: bool = False) -> str:
         return "–"
     s = f"{v:+.{decimals}f}" if signed else f"{v:.{decimals}f}"
     return s
+
+
+def half_up(v: float, decimals: int) -> Decimal:
+    """``v`` rounded to ``decimals`` places, half away from zero, on its shortest decimal form (``repr``): 70.05 is
+    70.1 and 70.25 is 70.3, as the dashboard's ``toLocaleString`` shows them. ``%.1f`` rounds the binary value
+    instead (70.0, 70.2), so the packs and the page would print different digits for the same stored number. A
+    zero carries no sign. Body values go through this one rule wherever they are shown."""
+    d = Decimal(repr(float(v))).quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_HALF_UP)
+    return d.copy_abs() if d == 0 else d
+
+
+def dec(v: float | None, decimals: int = 1, signed: bool = False) -> str:
+    """A body number for the packs (``half_up``, a dot as the decimal separator; ``signed``: +/- in front, none on
+    zero). "–" for None."""
+    if v is None:
+        return "–"
+    if not math.isfinite(v):
+        return str(v)
+    d = half_up(v, decimals)
+    return f"{d:+f}" if signed and d != 0 else f"{d:f}"
 
 
 def pct(v: float | None, signed: bool = True) -> str:

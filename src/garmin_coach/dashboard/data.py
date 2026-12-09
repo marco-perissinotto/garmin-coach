@@ -9,17 +9,21 @@ from __future__ import annotations
 import json
 import sqlite3
 import statistics
+from bisect import bisect_right
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from .. import body as body_log
 from ..athlete import Event, Inputs
-from ..context import fmt
+from ..context import builder, fmt
+from ..metrics import body as body_m
 from ..metrics import compute, fitness, sport
 from ..metrics import events as events_m
 from ..metrics import load as load_m
+from ..settings import BodySettings
 
 HISTORY_DAYS = 1096  # daily series: three years
 WEEKS = 156  # weekly series: three years
@@ -47,6 +51,18 @@ HEALTH = (("hrv", "HRV notturna", "ms", 1, 0, True), ("rhr", "FC a riposo", "bpm
           ("spo2", "SpO2 notturna", "%", 1, 1, True), ("stress", "Stress medio", "", -1, 0, False),
           ("bb_high", "Body Battery massima", "", 1, 0, False), ("steps", "Passi", "", 0, 0, False))
 HEALTH_Z = 0.75  # a 7-day mean this many daily standard deviations away from the 90-day mean is out of the usual
+# the columns of the body card's table: key, label, days ago
+BODY_COLUMNS = (("now", "Oggi", 0), ("d28", "28 giorni fa", 28), ("d90", "90 giorni fa", 90),
+                ("d365", "Un anno fa", 365))
+# its rows: key, label, unit, decimals shown (the weight is the trend; the others 28-day means of morning weigh-ins)
+BODY_ROWS = (("weight_kg", "Peso (tendenza)", "kg", 1), ("fat_pct", "Grasso", "%", 1),
+             ("fat_mass_kg", "Massa grassa", "kg", 1), ("fat_free_mass_kg", "Massa magra", "kg", 1),
+             ("muscle_mass_kg", "Muscoli", "kg", 1), ("w_per_kg", "Watt per chilo", "W/kg", 2))
+# A column shows the trend only when a weigh-in was accepted in the 10 days before it: past that the brief and the
+# findings call the weigh-in old, and the card must not show as that day's a number they call out of date.
+BODY_TREND_MAX_AGE_DAYS = body_m.OLD_WEIGH_IN_DAYS
+W_PER_KG_DAYS = 90  # the weigh-ins counted behind the "watts per kilo" finding
+WEIGHT_BASE_MIN_N = 3  # morning weights in the 7 days before, for the weight-after-load pattern
 FIT_SQL = """SELECT f.activity_id, json_extract(f.data, '$.zones.hr') AS zhr, json_extract(f.data, '$.dynamics') AS dyn,
   json_extract(f.data, '$.records.decoupling_pct') AS dec, json_extract(f.data, '$.session.avg_swolf') AS swolf,
   json_extract(f.data, '$.session.pool_length_m') AS pool
@@ -86,6 +102,19 @@ def key_of(family: str) -> str:
 
 
 # -- context --------------------------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Weights:
+    """The weigh-ins of the one source that has them (``body.weigh_ins``: the log, else Garmin, else athlete.yaml),
+    up to today, screened once for the card and the patterns."""
+
+    source: str
+    rows: list[body_log.BodyRow]
+    days: list[body_m.DayWeight]  # the representative weigh-in of each day, oldest first
+    accepted: list[body_m.DayWeight]
+    excluded: list[body_m.DayWeight]  # left out by the outlier guard
+    settings: BodySettings
+
+
 @dataclass
 class Ctx:
     today: date
@@ -99,6 +128,7 @@ class Ctx:
     zones: list[dict[str, Any]]
     max_hr: float | None
     lthr: dict[str, float | None]
+    weights: Weights | None = None  # None: no weight anywhere
 
     @property
     def start(self) -> date:
@@ -118,7 +148,16 @@ def _json(text: Any) -> Any:
         return None
 
 
-def load(conn: sqlite3.Connection, inputs: Inputs, today: date) -> Ctx:
+def _weights(conn: sqlite3.Connection, inputs: Inputs, today: date, bs: BodySettings) -> Weights | None:
+    rows, source = body_log.weigh_ins(conn, inputs, None, today)
+    if source is None:
+        return None
+    days = body_m.representative(rows, bs.morning_window)
+    accepted, excluded = body_m.screen(days, bs.outlier_pct)
+    return Weights(source=source, rows=rows, days=days, accepted=accepted, excluded=excluded, settings=bs)
+
+
+def load(conn: sqlite3.Connection, inputs: Inputs, today: date, body_settings: BodySettings | None = None) -> Ctx:
     """Read what the page needs in a handful of queries. ``metrics_daily`` must be current (builder.ensure_metrics)."""
     since = (today - timedelta(days=HISTORY_DAYS - 1)).isoformat()
     acts = [a for a in compute.activity_rows(conn) if a["start_local"][:10] <= today.isoformat()]
@@ -151,7 +190,8 @@ def load(conn: sqlite3.Connection, inputs: Inputs, today: date) -> Ctx:
                hrv=table("hrv"), metrics={r["date"]: dict(r) for r in conn.execute("SELECT * FROM metrics_daily")},
                zones=zones, max_hr=max_hr,
                lthr={"run": lthr("RUNNING"), "bike": lthr("CYCLING"), "swim": lthr("SWIMMING"),
-                     "other": lthr("DEFAULT")})
+                     "other": lthr("DEFAULT")},
+               weights=_weights(conn, inputs, today, body_settings or BodySettings()))
 
 
 # -- intensity domains ----------------------------------------------------------------------------------------------
@@ -632,11 +672,77 @@ def health(ctx: Ctx, series: dict[str, Any]) -> dict[str, Any]:
         if all(hits):
             alarm = {"rhr_base": round(rhr_base), "rhr": (ctx.daily.get(ctx.today.isoformat()) or {}).get("rhr"),
                      "hrv": (ctx.hrv.get(ctx.today.isoformat()) or {}).get("last_night_avg")}
-    weight = None
-    w = ctx.inputs.athlete
-    if w.weight_kg:
-        weight = {"kg": w.weight_kg, "date": w.weight_date.isoformat() if w.weight_date else None}
-    return {"metrics": metrics, "sleep": sleep, "alarm": alarm, "weight": weight}
+    return {"metrics": metrics, "sleep": sleep, "alarm": alarm}
+
+
+# -- weight and body composition ------------------------------------------------------------------------------------
+def body_block(ctx: Ctx) -> dict[str, Any] | None:
+    """The "Peso e composizione" card (docs/DASHBOARD.md): the packs' summary as of today, one point per day with a
+    weigh-in for the charts, and a table of four dates. None when there is no weight anywhere."""
+    w = ctx.weights
+    if w is None:
+        return None
+    athlete, today = ctx.inputs.athlete, ctx.today
+    out: dict[str, Any] = {"source": w.source, "source_label": builder.SOURCE_IT[w.source], "ftp": athlete.ftp or None,
+                           "ftp_date": athlete.ftp_date.isoformat() if athlete.ftp and athlete.ftp_date else None}
+    if w.source == body_log.SOURCE_ATHLETE:  # a single hand-written value: no chart, no table
+        when = athlete.weight_date
+        return {**out, "summary": {"last": {"date": when.isoformat() if when else None,
+                                            "weight_kg": athlete.weight_kg}}, "n": None, "series": None, "table": None}
+    summary = body_m.summarize(w.rows, today, ftp=athlete.ftp, own_log=w.source == body_log.SOURCE_LOG,
+                               morning_window=w.settings.morning_window,
+                               outlier_pct=w.settings.outlier_pct)
+    if summary is None:
+        return None
+    trends = body_m.trend_series(w.accepted)
+    trend_of = dict(zip((d.date for d in w.accepted), trends, strict=True))
+    excluded = {d.date for d in w.excluded}
+
+    series: dict[str, list[Any]] | None = None
+    shown = [d for d in w.days if d.date >= ctx.start]
+    if shown:
+        # An excluded day keeps the trend of the last accepted day before it (the first day is always accepted).
+        current = trends[0]
+        line: dict[date, float] = {}
+        for d in w.days:
+            current = trend_of.get(d.date, current)
+            line[d.date] = current
+        at = [d.date for d in shown]
+        series = {"dates": [d.isoformat() for d in at], "weight": [d.kg for d in shown],
+                  "excluded": [d.date in excluded for d in shown], "trend": [round(line[d], 2) for d in at],
+                  "fat_pct_28": body_m.measure_means(w.accepted, at, "fat_pct"),
+                  "muscle_kg_28": body_m.measure_means(w.accepted, at, "muscle_mass_kg"),
+                  # what the athlete wrote about that day's weigh-in ("pizza ieri sera"): free text, shown as text
+                  "note": [d.row.note or None for d in shown]}
+
+    accepted_dates = [d.date for d in w.accepted]
+    col_dates = [today - timedelta(days=ago) for _, _, ago in BODY_COLUMNS]
+
+    def trend_at(day: date) -> float | None:
+        i = bisect_right(accepted_dates, day) - 1
+        if i < 0 or (day - accepted_dates[i]).days > BODY_TREND_MAX_AGE_DAYS:
+            return None
+        return round(trends[i], 2)
+
+    values: dict[str, list[float | None]] = {"weight_kg": [trend_at(d) for d in col_dates]}
+    for name in ("fat_pct", "fat_mass_kg", "fat_free_mass_kg", "muscle_mass_kg"):
+        values[name] = body_m.measure_means(w.accepted, col_dates[::-1], name)[::-1]  # the helper wants oldest first
+    values["w_per_kg"] = [round(athlete.ftp / kg, 2) if athlete.ftp and kg else None for kg in values["weight_kg"]]
+    rows = [{"key": key, "label": label, "unit": unit, "decimals": nd, "values": values[key]}
+            for key, label, unit, nd in BODY_ROWS if any(v is not None for v in values[key])]
+    table = None if not rows else {
+        "columns": [{"key": key, "label": label, "date": d.isoformat()}
+                    for (key, label, _), d in zip(BODY_COLUMNS, col_dates, strict=True)], "rows": rows}
+
+    def count(first: int, last: int, *, fat: bool = False) -> int:
+        """Accepted weigh-ins ``last`` .. ``first - 1`` days ago (``fat``: the morning ones with a fat mass)."""
+        return sum(1 for d in w.accepted if last <= (today - d.date).days < first
+                   and (not fat or (d.morning and d.row.fat_mass is not None)))
+
+    comp = body_m.COMP_DAYS
+    n = {"weight_28": count(body_m.SLOPE_DAYS, 0), "weight_90": count(W_PER_KG_DAYS, 0),
+         "fat_recent": count(comp, 0, fat=True), "fat_previous": count(2 * comp, comp, fat=True)}
+    return {**out, "summary": summary, "n": n, "series": series, "table": table}
 
 
 # -- personal patterns ----------------------------------------------------------------------------------------------
@@ -649,8 +755,8 @@ def patterns(ctx: Ctx, days: int = 365, min_n: int = 8) -> dict[str, Any]:
 
     # 1. the night after the hardest days against the athlete's own week before
     nonzero = sorted(v for v in load.values() if v > 0)
-    if len(nonzero) >= 40:
-        hard_from = nonzero[int(len(nonzero) * 0.8)]
+    hard_from = nonzero[int(len(nonzero) * 0.8)] if len(nonzero) >= 40 else None
+    if hard_from is not None:
         after: dict[str, list[float]] = {"hard_1": [], "hard_2": [], "rest_1": []}
         for d in span:
             base = mean(hrv.get(d - timedelta(days=i)) for i in range(7))
@@ -667,6 +773,26 @@ def patterns(ctx: Ctx, days: int = 365, min_n: int = 8) -> dict[str, Any]:
             out["hrv_after_load"] = {"hard_from": round(hard_from), "n_hard": len(after["hard_1"]),
                                      "n_rest": len(after["rest_1"]), "hard_1": _r(mean(after["hard_1"])),
                                      "hard_2": _r(mean(after["hard_2"])), "rest_1": _r(mean(after["rest_1"]))}
+
+    # 1b. the morning weight after the same hardest days and after rest days, against the 7 mornings before
+    w = ctx.weights
+    morning = {} if w is None or w.source == body_log.SOURCE_ATHLETE else {
+        d.date: d.kg for d in w.accepted if d.morning}
+    if hard_from is not None and morning:
+        delta: dict[str, list[float]] = {"hard": [], "rest": []}
+        for d in span:
+            nxt = morning.get(d + timedelta(days=1))
+            week = [morning[x] for x in (d - timedelta(days=i) for i in range(7)) if x in morning]
+            if nxt is None or len(week) < WEIGHT_BASE_MIN_N:
+                continue
+            if load[d] >= hard_from:
+                delta["hard"].append(nxt - statistics.fmean(week))
+            elif load[d] == 0 and d.isoformat() in ctx.metrics:  # a rest day, not a day before Garmin's history
+                delta["rest"].append(nxt - statistics.fmean(week))
+        if len(delta["hard"]) >= min_n and len(delta["rest"]) >= min_n:
+            out["weight_after_load"] = {"hard_from": round(hard_from), "n_hard": len(delta["hard"]),
+                                        "n_rest": len(delta["rest"]), "hard_1": _r(mean(delta["hard"]), 2),
+                                        "rest_1": _r(mean(delta["rest"]), 2)}
 
     # 2. the night after a session that ended late against one that ended early
     by_day: dict[date, list[dict[str, Any]]] = defaultdict(list)

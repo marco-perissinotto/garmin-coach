@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from datetime import timedelta
 from pathlib import Path
@@ -116,7 +117,11 @@ def test_daily_brief_full_data(full, paths: Paths, settings: Settings, clock: Fa
     assert "Lunghi nel weekend" in texts["athlete"]
     assert "get_daily_brief" in texts["coach-instructions"] and "Test Athlete" not in texts["coach-instructions"]
     # the full rules for clients without the /coach skill (Claude Desktop, a Project), D-090
-    assert fmt.approx_tokens(texts["coach-instructions"]) <= 1800
+    # 1 800 before the body-log rules (~280 tokens), 2 100 before the rule on weigh-in notes (~270 tokens, D-101):
+    # the Italian text measures about 2 700 (English about 2 560) with the rule on how to answer, the notes on
+    # weigh-ins and `body restore`. The owner prefers complete rules to a tight budget: raise this when a rule needs
+    # it, do not cut one to fit.
+    assert fmt.approx_tokens(texts["coach-instructions"]) <= 2800
     # files written
     for n in render.PACKS:
         assert (paths.context_dir / f"{n}.md").exists()
@@ -206,11 +211,13 @@ def test_flags(full, paths: Paths, settings: Settings, clock: FakeClock) -> None
 
 
 def test_golden_daily_brief(full, paths: Paths, settings: Settings, clock: FakeClock) -> None:  # type: ignore[no-untyped-def]
-    """Snapshot of the daily brief from the fixture DB with a coaching state (the 'Generato' line depends on the
-    local time zone)."""
+    """Snapshot of the daily brief from the fixture DB with a coaching state (the 'Generato' line and the local time
+    of Garmin's weigh-in depend on the local time zone; the fake weighs in at noon GMT, the same local day from UTC−12
+    to UTC+11, so the time is always there, with or without its seconds)."""
     write_state(paths)
     _, texts = render.build_and_render(full, paths, settings, clock=clock, write=False, names=("daily-brief",))
-    body = "\n".join(line for line in texts["daily-brief"].splitlines() if not line.startswith("_Generato"))
+    body = "\n".join(re.sub(r"^(Ultima pesata \d\d/\d\d) \d\d:\d\d(:\d\d)? ", r"\1 HH:MM ", line)
+                     for line in texts["daily-brief"].splitlines() if not line.startswith("_Generato"))
     golden = GOLDEN / "daily-brief.md"
     if os.environ.get("UPDATE_GOLDEN") == "1" or not golden.exists():
         golden.parent.mkdir(exist_ok=True)
@@ -297,7 +304,39 @@ RULE_TOKENS = ("freshness", "history_loaded", "key_warning", "coaching_state", "
                "coach_notes_md", "symptoms", "plan", "decisions", "confirm=true", "since", "include_laps",
                "include_series", "zones", "intervals", "laps", "dynamics", "decoupling_pct",
                "first_to_last_speed_pct", "first_to_last_hr", "fit_status", "no_file", "parse_error", "disabled",
-               "skipped_type", "not_downloaded", 'scope="fit"', "history.md")
+               "skipped_type", "not_downloaded", 'scope="fit"', "history.md",
+               # body log (docs/BODY.md "Recording from the chat"): the brief block, the write tool's arguments, reply
+               "`body`", "`source`", 'source="withings"', '"manual"', "`updated`", "`changes`", "`invalid`",
+               "`unchanged`", "last_weigh_in", "body_log.last", "athlete.yaml", "at most 200|al massimo 200",
+               # notes on weigh-ins (docs/BODY.md, D-101): what the brief flags and how the answer is recorded
+               "`note`", "`unexplained`", "`date`", "`time`", "`weight_kg`", "`added`", "at most 120|al massimo 120",
+               "once in the conversation|una volta nella conversazione", "usual conditions|condizioni abituali",
+               "leave it|lascia stare",
+               "`source` is Garmin|`source` è Garmin", "the comment|il commento", "only `note`|la sola `note`",
+               "never run it yourself|non eseguirlo tu",
+               "did not give|non ti ho dato", "never a reason to discard|mai un motivo per scartarla",
+               # a note on a weigh-in already in the log; what to do when a write went wrong (`body restore`)
+               "exactly as `get_weight`|esattamente come li dà `get_weight`",
+               "send them with the `note`|mandali con la `note`",
+               "do not try to undo|non provare a rimediare", "garmin-coach body restore",
+               "do not resend blindly|non rimandare alla cieca",
+               # recording rules: never invent, never bend a number, the first weigh-in, who talks to Withings
+               "never estimate|mai stimare", "never fill|mai riempire",
+               "never adjust a number to make it pass|non aggiustare mai un numero per farlo passare",
+               "never contacts Withings|non contatta mai Withings", "impedance|bioimpedenza",
+               "body log is still empty|registro è ancora vuoto", "--from-garmin",
+               "Body values never go into the coaching state|I valori del corpo non vanno mai nello stato di coaching",
+               # the dashboard and the confirmation are not "three or four lines" any more (answer style)
+               "with the numbers behind them|con i numeri che li sostengono",
+               "confirm what was recorded|confermami cosa hai registrato",
+               # how the coach answers: the owner found it cold and terse (2026-12-09)
+               "well-articulated|ben articolati", "never telegraphic|mai telegrafico",
+               "explain the reasoning|spiega il ragionamento", "did not ask|non te le ho chieste",
+               # the "add a note later" rule and the recovery rule: each must be in every copy of the rules
+               "with the `note` and `source=\"manual\"`|con la `note` e `source=\"manual\"`",
+               "exactly what was written|esattamente cosa è stato scritto",
+               "puts the log back|rimette il registro",
+               "an `error` without `invalid`|un `error` senza `invalid`")
 
 
 @pytest.mark.parametrize("language", ["it", "en"])
@@ -307,10 +346,27 @@ def test_coach_instructions_mirror_the_skill(language: str) -> None:
 
     text = render.env().get_template("coach-instructions.md.j2").render(
         p=SimpleNamespace(athlete=SimpleNamespace(language=language)))
-    tools = set(re.findall(r"\b(?:get|list|update|append)_[a-z_]+\(?", SKILL.read_text(encoding="utf-8")))
+    skill = " ".join(SKILL.read_text(encoding="utf-8").split())  # the skill wraps its lines
+    text = " ".join(text.split())
+    tools = set(re.findall(r"\b(?:get|list|update|append|log|open)_[a-z_]+\(?", skill))
     tools = {t.rstrip("(") for t in tools} | {"refresh"}
-    assert {"get_daily_brief", "update_coaching_state", "append_coach_note", "get_activity"} <= tools
-    missing = [t for t in sorted(tools) + list(RULE_TOKENS) if t not in text]
+    assert {"get_daily_brief", "update_coaching_state", "append_coach_note", "get_activity", "log_weigh_ins",
+            "get_weight"} <= tools
+
+    def named(token: str, where: str) -> bool:  # "a|b": either wording (a phrase that differs by language)
+        return any(alt in where for alt in token.split("|"))
+
+    stale = [t for t in RULE_TOKENS if not named(t, skill)]
+    assert not stale, f"in RULE_TOKENS but no longer in SKILL.md: {stale}"
+    missing = [t for t in sorted(tools) + list(RULE_TOKENS) if not named(t, text)]
     assert not missing, f"named in SKILL.md but not in the {language} instructions: {missing}"
     assert "Maintainers" not in text  # the template comment is not rendered
+
+
+def test_prompts_carry_the_answer_style() -> None:
+    from garmin_coach.mcp.prompts import _TEXT
+
+    for lang, phrases in {"it": ("ben articolati", "mai telegrafico", "spiega il ragionamento"),
+                          "en": ("well-articulated", "never telegraphic", "explain the reasoning")}.items():
+        assert all(p in _TEXT[lang]["answer"] for p in phrases), lang
 

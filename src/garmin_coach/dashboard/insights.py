@@ -7,15 +7,23 @@ what to focus on, what to keep an eye on; plus "lo sapevi?" patterns from their 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
+from .. import body as body_log
 from ..context import fmt
+from ..metrics import body as body_m
 
 GROUPS = ("strong", "down", "focus", "watch")
 MAX_PER_GROUP = 4
 FEW = 4  # fewer sessions than this in the recent window: say the trend still needs confirming
+W_PER_KG_GAIN_PCT = 2.0  # watts per kilo (at today's FTP) up by this much over 90 days: a strength
+FAT_LOSS_KG = 0.5  # 28-day mean fat mass down by this much ...
+LEAN_STABLE_KG = 0.3  # ... with the fat-free mass within this much: a strength
+OLD_WEIGH_IN_EVENT_DAYS = 56  # an old last weigh-in is worth a line when the target event is this close
+WEIGHT_PATTERN_MIN_DIFF_KG = 0.2  # hard days against rest days: under this the pattern says there is no difference
 SPORT_IT = {"run": "corsa", "bike": "bici", "swim": "nuoto"}
 WEEKDAY_NIGHT = ("tra domenica e lunedì", "tra lunedì e martedì", "tra martedì e mercoledì",
                  "tra mercoledì e giovedì", "tra giovedì e venerdì", "tra venerdì e sabato", "tra sabato e domenica")
@@ -24,9 +32,14 @@ TRI_SHARE = {"swim": 0.10, "bike": 0.52, "run": 0.38}  # typical share of a 70.3
 
 # -- formatting -----------------------------------------------------------------------------------------------------
 def n_it(v: float | None, nd: int = 0, signed: bool = False) -> str:
+    """Italian number with the packs' rounding rule (``fmt.half_up``, as the page's ``nf``): a narrow space between
+    thousands, a comma before the decimals, a real minus; ``signed``: + or − in front, none on a zero."""
     if v is None:
         return "–"
-    s = f"{v:+,.{nd}f}" if signed else f"{v:,.{nd}f}"
+    if not math.isfinite(v):
+        return str(v)
+    d = fmt.half_up(v, nd)
+    s = f"{d:+,f}" if signed and d != 0 else f"{d:,f}"
     return s.replace(",", " ").replace(".", ",").replace("-", "−")
 
 
@@ -285,6 +298,91 @@ def _health(d: dict[str, Any], out: list[dict[str, Any]]) -> None:
                          ref="sleep"))
 
 
+def _g(v: float) -> str:
+    """A threshold as written in a sentence: 0.75 -> "0,75", 1.0 -> "1"."""
+    return f"{abs(v):g}".replace(".", ",")
+
+
+def _body(d: dict[str, Any], out: list[dict[str, Any]]) -> None:
+    """Weight and composition (docs/DASHBOARD.md). The thresholds of the watch items are the brief's flags'."""
+    b = d.get("body")
+    if not b or b["source"] == body_log.SOURCE_ATHLETE:  # no weight, or one hand-written value: nothing to compare
+        return
+    s, n, today = b["summary"], b.get("n") or {}, date.fromisoformat(d["today"])
+    pct = s.get("slope_pct_week")
+    fast = False
+    if pct is not None and pct <= body_m.FAST_LOSS_PCT_WEEK:
+        fast = True
+        strong = pct <= body_m.FAST_LOSS_STRONG_PCT_WEEK
+        why = (f"Oltre l'{_g(body_m.FAST_LOSS_STRONG_PCT_WEEK)}% a settimana il rischio è non avere energia per "
+               "allenarti: verifica quanto mangi." if strong else
+               f"Sopra lo {_g(body_m.FAST_LOSS_PCT_WEEK)}% a settimana il recupero ne risente: tienilo d'occhio.")
+        out.append(_item("watch", "Peso", "Peso in calo rapido" if strong else "Peso in calo veloce",
+                         f"{n_it(s['slope_kg_week'], 2, True)} kg a settimana negli ultimi {body_m.SLOPE_DAYS} "
+                         f"giorni ({pct_it(pct, 1)} del peso), su {n.get('weight_28', 0)} pesate. {why}",
+                         8 if strong else 6, ref="body"))
+    ch = s.get("change")
+    lean = body_m.lean_loss(ch)  # the brief's flag: the same change, the same rule
+    if ch and lean:
+        if "lean_share" in ch:
+            share = f" e, secondo la bilancia, il {n_it(ch['lean_share'] * 100)}% è massa magra"
+        else:  # the fat mass went up while the weight went down: a share of the loss would be above 100 %
+            share = (f": secondo la bilancia massa magra {n_it(ch['lean_kg'], 1, True)} kg e massa grassa "
+                     f"{n_it(ch['fat_kg'], 1, True)} kg, quindi il calo è tutto di massa magra")
+        out.append(_item("watch", "Peso", "Nel calo di peso c'è massa magra",
+                         f"La media di {body_m.COMP_DAYS} giorni delle pesate del mattino è scesa di "
+                         f"{n_it(-ch['weight_kg'], 1)} kg rispetto ai {body_m.COMP_DAYS} prima{share} "
+                         "(da confermare: la bioimpedenza risente dell'idratazione). Su "
+                         f"{n.get('fat_recent', 0)} e {n.get('fat_previous', 0)} pesate del mattino.", 6, ref="body"))
+    t = d.get("target")
+    if (b["source"] == body_log.SOURCE_LOG and t and 0 <= t["days"] <= OLD_WEIGH_IN_EVENT_DAYS
+            and s.get("trend_date")):
+        age = (today - date.fromisoformat(s["trend_date"])).days
+        if age > body_m.OLD_WEIGH_IN_DAYS:
+            accepted = " accettata" if age != s.get("days_since_last") else ""
+            to_go = (f"{t['name']} è oggi" if t["days"] == 0 else f"manca 1 giorno a {t['name']}" if t["days"] == 1
+                     else f"mancano {t['days']} giorni a {t['name']}")
+            out.append(_item("watch", "Peso", "Pesata vecchia a ridosso della gara",
+                             f"L'ultima pesata{accepted} è di {age} giorni fa ({ddmm(s['trend_date'])}) e {to_go}: "
+                             "la tendenza del peso e i watt per chilo non sono aggiornati. Nel registro ci sono "
+                             f"{s['weigh_ins']} pesate.", 5,
+                             ref="body" if b.get("series") else None))  # without a series there is no card to show
+    # watts per kilo at today's FTP: athlete.yaml has no FTP history, so an FTP set inside the window says nothing
+    # about the FTP before it. No praise while the page warns about the same loss (D-100).
+    tab = b.get("table") or {"columns": [], "rows": []}
+    cols = {c["key"]: i for i, c in enumerate(tab["columns"])}
+    rows = {r["key"]: r["values"] for r in tab["rows"]}
+    if b.get("ftp") and not fast and not lean and "w_per_kg" in rows and "now" in cols and "d90" in cols:
+        now, then = rows["w_per_kg"][cols["now"]], rows["w_per_kg"][cols["d90"]]
+        since = tab["columns"][cols["d90"]]["date"]
+        unchanged = not b.get("ftp_date") or b["ftp_date"] <= since
+        if now and then and unchanged and (gain := (now / then - 1) * 100) >= W_PER_KG_GAIN_PCT:
+            kg = rows["weight_kg"]
+            out.append(_item("strong", "Peso", "Più watt per chilo",
+                             f"Con l'FTP di oggi ({b['ftp']} W) sei a {n_it(now, 2)} W/kg contro {n_it(then, 2)} di "
+                             f"90 giorni fa ({pct_it(gain, 1)}): la tendenza del peso è passata da "
+                             f"{n_it(kg[cols['d90']], 1)} a {n_it(kg[cols['now']], 1)} kg. Su "
+                             f"{n.get('weight_90', 0)} pesate in 90 giorni.", 3 + gain, ref="body"))
+    comp = s.get("composition") or {}
+    fm, ffm = comp.get("fat_mass_kg"), comp.get("fat_free_mass_kg")
+    if fm and ffm:
+        # The rule is applied to the one-decimal numbers the sentence shows (rounded as n_it shows them), so the
+        # differences beside them are theirs and never read as under the threshold ("8,8 contro 9,3 (−0,5 kg)" from
+        # 8.75 and 9.25). Never beside the warning about lean mass in the same loss.
+        def shown(v: float) -> float:
+            return float(fmt.half_up(v, 1))
+
+        d_fm = round(shown(fm["recent"]) - shown(fm["previous"]), 1)
+        d_ffm = round(shown(ffm["recent"]) - shown(ffm["previous"]), 1) + 0.0  # no "−0,0"
+        if not fast and not lean and d_fm <= -FAT_LOSS_KG + 1e-9 and abs(d_ffm) <= LEAN_STABLE_KG + 1e-9:
+            out.append(_item("strong", "Peso", "Meno massa grassa, massa magra stabile",
+                             f"Massa grassa media {n_it(fm['recent'], 1)} kg negli ultimi {body_m.COMP_DAYS} giorni "
+                             f"contro {n_it(fm['previous'], 1)} nei {body_m.COMP_DAYS} prima "
+                             f"({n_it(d_fm, 1, True)} kg); massa magra {n_it(ffm['recent'], 1)} kg "
+                             f"({n_it(d_ffm, 1, True)}). Stima della bilancia, su {n.get('fat_recent', 0)} e "
+                             f"{n.get('fat_previous', 0)} pesate del mattino.", 4 + abs(d_fm), ref="body"))
+
+
 def _misc(d: dict[str, Any], out: list[dict[str, Any]]) -> None:
     st = d["strength"]
     multi = (d["target"] or {}).get("sport") in ("triathlon", "duathlon", "multisport")
@@ -315,6 +413,19 @@ def patterns(d: dict[str, Any]) -> list[dict[str, Any]]:
                             f"riposo è {n_it(h['rest_1'], 1, True)} ms. Su {h['n_hard']} giorni duri e "
                             f"{h['n_rest']} di riposo nell'ultimo anno.",
                     "ref": "health"})
+    if w := p.get("weight_after_load"):
+        def against(kg: float, same: str, than: str) -> str:
+            return same if round(kg, 2) == 0 else f"{n_it(abs(kg), 2)} kg in {'più' if kg > 0 else 'meno'}{than}"
+
+        why = ("Una differenza così da un giorno all'altro è fatta di liquidi e glicogeno, non di massa."
+               if round(abs(w["hard_1"] - w["rest_1"]), 2) >= WEIGHT_PATTERN_MIN_DIFF_KG else
+               "Tra i due casi non c'è una differenza apprezzabile.")
+        out.append({"title": "Il peso dopo un giorno duro",
+                    "text": f"La mattina dopo un giorno con carico sopra {w['hard_from']} pesi in media "
+                            f"{against(w['hard_1'], 'quanto nelle', ' rispetto alle')} mattine della settimana "
+                            f"prima; dopo un giorno di riposo, {against(w['rest_1'], 'lo stesso', '')}. {why} Su {w['n_hard']} giorni duri e {w['n_rest']} di "
+                            "riposo nell'ultimo anno.",
+                    "ref": "body"})
     if ls := p.get("late_sessions"):
         diff = ls["score_late"] - ls["score_early"]
         verdict = ("non ti peggiora il sonno" if diff >= -3 else "ti costa sonno")
@@ -355,7 +466,7 @@ def patterns(d: dict[str, Any]) -> list[dict[str, Any]]:
 # -- assemble -------------------------------------------------------------------------------------------------------
 def build(d: dict[str, Any]) -> dict[str, Any]:
     items: list[dict[str, Any]] = []
-    for fn in (_run, _bike, _swim, _load, _intensity, _event, _health, _misc):
+    for fn in (_run, _bike, _swim, _load, _intensity, _event, _health, _body, _misc):
         fn(d, items)
     groups: dict[str, list[dict[str, Any]]] = {g: [] for g in GROUPS}
     for it in sorted(items, key=lambda x: -x["weight"]):
@@ -385,7 +496,7 @@ def summary(d: dict[str, Any], groups: dict[str, list[dict[str, Any]]]) -> str:
     if r is not None:
         s += f" (prontezza {r})"
     s += "."
-    strong = _area(groups["strong"], ("Salute", "Costanza"))
+    strong = _area(groups["strong"], ("Salute", "Costanza", "Peso"))
     focus = _area(groups["focus"]) or _area(groups["down"])
     if strong and focus and strong != focus:
         s += f" Il punto forte del momento: {strong.lower()}. Dove c'è più margine: {focus.lower()}."

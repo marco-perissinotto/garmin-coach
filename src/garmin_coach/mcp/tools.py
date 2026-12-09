@@ -1,4 +1,5 @@
-"""MCP tool logic (PLAN §9): every data tool passes through the freshness gate, then reads SQLite.
+"""MCP tool logic (PLAN §9): every data tool passes through the freshness gate, then reads SQLite (``get_weight``
+skips the gate when the body log is its source: the log is a local file, docs/BODY.md "Where weight is shown").
 
 Tools run in worker threads (the SDK calls sync functions via ``anyio.to_thread``), so each call opens its own SQLite
 connection and builds its own gate; the refresh lock and the process-wide background guard keep refreshes single.
@@ -23,18 +24,21 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from .. import body as body_m
 from .. import state as state_m
 from ..app import App
 from ..athlete import load_inputs
+from ..body import BodyLogError
 from ..clock import iso, local_today
 from ..context import builder, render
 from ..fit import store as fit_store
 from ..garmin.chunking import parse_range_key
 from ..garmin.endpoints import REFRESH_TIERS, SYNC_TIERS, Tier
+from ..metrics import body as body_metrics
 from ..metrics import compute, sport
 from ..metrics import events as events_m
 from ..secrets import key_file_status, key_warning, redact
-from ..settings import STATE_FILE, ProfileUnavailable
+from ..settings import BODY_LOG_FILE, STATE_FILE, ProfileUnavailable
 from ..status import build_status
 from ..store import repo
 from ..sync import jobs as jobs_mod
@@ -45,6 +49,9 @@ log = logging.getLogger(__name__)
 MAX_PAYLOAD_CHARS = 60_000  # ~15k tokens: beyond this a tool answers with an error asking for a narrower request
 MAX_DAY_RANGE = 92  # get_range_summary(granularity=day), get_training_load
 MAX_WEEK_RANGE = 731  # get_range_summary(granularity=week), get_weight
+WEIGHT_REPLY_MARGIN = 2_000  # get_weight: room left under MAX_PAYLOAD_CHARS for freshness and the key warning
+MAX_WEIGH_IN_ROWS = 20  # log_weigh_ins: rows listed in the answer, updated ones first
+WEIGH_IN_SOURCES = ("manual", "withings")  # log_weigh_ins: said by the athlete / read from the scale's account
 MAX_ACTIVITIES = 100
 MAX_SPLITS = 40
 MAX_LAPS_OUT = 80  # get_activity(include_laps): more laps are cut and flagged with laps_more
@@ -129,6 +136,42 @@ def _r(v: float | None, nd: int = 1) -> float | None:
     return None if v is None else round(v, nd)
 
 
+def _decode_verbatim(raw: bytes) -> str:
+    """A profile file as text, never raising: UTF-8 (a BOM is dropped), else Windows-1252 (Excel's plain CSV), else
+    UTF-8 with the undecodable bytes replaced. Line endings become LF, as text-mode reading did."""
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode("cp1252")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _fit_weigh_ins(out: dict[str, Any], listed: list[dict[str, Any]]) -> None:
+    """Trim ``out["weigh_ins"]`` to the newest weigh-ins that keep the answer under MAX_PAYLOAD_CHARS (less the
+    margin for freshness and warnings), and say so in ``note``."""
+    budget = MAX_PAYLOAD_CHARS - WEIGHT_REPLY_MARGIN
+
+    def size() -> int:
+        return len(json.dumps(out, default=str))
+
+    if size() <= budget:
+        return
+    out["note"] = f"{len(listed)} weigh-ins in this range: the newest {len(listed)} are listed"  # widest wording
+    lo, hi = 0, len(listed)
+    while lo < hi:  # the largest count of newest rows that fits
+        mid = (lo + hi + 1) // 2
+        out["weigh_ins"] = listed[-mid:]
+        if size() <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    out["weigh_ins"] = listed[-lo:] if lo else []
+    out["note"] = f"{len(listed)} weigh-ins in this range: the newest {lo} are listed"
+
+
 def _mean(values: list[float | None], nd: int = 1) -> float | None:
     v = [x for x in values if x is not None]
     return round(sum(v) / len(v), nd) if v else None
@@ -208,7 +251,8 @@ class CoachService:
             clock = lambda: pinned  # noqa: E731
         ctx = self.app.settings.context
         return builder.build(conn, inputs, clock=clock, freshness=fr, recent_n=ctx.recent_activities,
-                             include_state=not past, state_stale_days=ctx.state_stale_days)
+                             include_state=not past, state_stale_days=ctx.state_stale_days,
+                             body_settings=self.app.settings.body)
 
     def _ensure_metrics(self, conn: sqlite3.Connection) -> None:
         inputs = load_inputs(self.app.paths)
@@ -241,6 +285,7 @@ class CoachService:
             "date": p.today, "data_through": p.data_through, "history_note": p.history_note, "flags": p.flags,
             "readiness_heuristic": p.readiness, "sleep_last_night": p.sleep, "hrv_last_night": p.hrv,
             "resting_hr": p.rhr, "body_battery": p.body_battery, "stress_yesterday": p.stress_yesterday,
+            "body": p.body,
             "activities_today": p.activities_today, "activities_yesterday": p.activities_yesterday,
             "training_load": p.load, "next_events": p.events[:3], "coaching_state": p.coaching_state,
             "problems": p.problems,
@@ -319,6 +364,57 @@ class CoachService:
         log.info("coach note appended (%d chars)", len(note))
         return {"appended": line, "file": "coach-notes.md"}
 
+    # -- body log (local file only, never touches Garmin nor Withings) ----------------------------------------------
+    @_safe
+    def log_weigh_ins(self, entries: list[dict[str, Any]], source: str = "manual") -> dict[str, Any]:
+        """Record weigh-ins in ``body-log.csv`` (docs/BODY.md "Recording from the chat", D-099). All or nothing: when an
+        entry is not valid nothing is written and ``invalid`` lists every bad entry (index, field, reason). The
+        answer is a plain dict like the other write tools: no ``freshness``, and no key warning (a missing Garmin
+        key must not make a successful write look failed)."""
+        cap = self.app.settings.body.max_entries_per_call
+        if source not in WEIGH_IN_SOURCES:
+            raise InputError(f"source must be one of {', '.join(WEIGH_IN_SOURCES)}, got {source!r}")
+        if not isinstance(entries, list) or not 1 <= len(entries) <= cap:
+            n = len(entries) if isinstance(entries, list) else type(entries).__name__
+            raise InputError(f"entries must be a list of 1 to {cap} weigh-ins per call, got {n}: send several calls")
+        today = self._today()
+        rows: list[body_m.BodyRow] = []
+        invalid: list[dict[str, Any]] = []
+        for i, entry in enumerate(entries):
+            try:
+                if not isinstance(entry, dict):
+                    raise body_m.BodyError("entry", "must be an object with at least date and weight_kg")
+                if "source" in entry:
+                    raise body_m.BodyError("source", "is set for the whole call by the tool's source argument")
+                rows.append(body_m.make_row({**entry, "source": source}, today))
+            except body_m.BodyError as exc:
+                invalid.append({"index": i, "field": exc.field, "reason": exc.reason})
+        if invalid:
+            shown = "; ".join(f"#{x['index']} {x['field']} {x['reason']}" for x in invalid[:5])
+            more = f"; and {len(invalid) - 5} more" if len(invalid) > 5 else ""
+            return {"error": f"{len(invalid)} of {len(entries)} weigh-ins are not valid, nothing was written "
+                             f"({shown}{more}): correct them and send the whole batch again", "invalid": invalid}
+        try:
+            res = body_m.add_rows(self.app.paths, rows, self.app.clock(), keep_backups=self.app.settings.body.backups)
+        except BodyLogError as exc:  # unreadable log, busy lock, failed backup: the message says what to do
+            raise InputError(str(exc)) from None
+        # Rows that replaced a stored value first: they are what the coach must read back to the athlete.
+        order = {"updated": 0, "added": 1, "unchanged": 2}
+        listed = sorted(res.results, key=lambda r: order[r.status])
+        out: dict[str, Any] = {**res.counts(), "rows": [
+            {"status": r.status, **r.row.as_dict(), **({"changes": r.changes} if r.changes else {})}
+            for r in listed[:MAX_WEIGH_IN_ROWS]]}
+        if len(listed) > MAX_WEIGH_IN_ROWS:
+            hidden = listed[MAX_WEIGH_IN_ROWS:]
+            out["rows_more"] = len(hidden)
+            out["note"] = (f"{len(hidden)} more rows are not listed ({sum(r.status == 'updated' for r in hidden)} "
+                           "of them updated): get_weight shows them")
+        out["last_weigh_in"] = res.last.as_dict() if res.last else None
+        out["file"] = BODY_LOG_FILE
+        log.info("weigh-ins logged: added=%d updated=%d unchanged=%d source=%s", out["added"], out["updated"],
+                 out["unchanged"], source)
+        return out
+
     # -- coaching state (local file only, never touches Garmin) ----------------------------------------------------
     def _state_view(self, state: state_m.CoachingState | None, problems: list[str]) -> dict[str, Any]:
         return state_m.view(state, problems, self._today(), self.app.settings.context.state_stale_days)
@@ -363,12 +459,16 @@ class CoachService:
         return {**self._state_view(saved, []), "changed": list(passed) or ["confirmed"]}
 
     def knowledge_text(self, name: str) -> str:
-        """Resources garmin-coach://knowledge/{history,coach-notes,coaching-state}: the owner's file verbatim (no
-        refresh)."""
-        path = self.app.paths.config_dir / (STATE_FILE if name == "coaching-state" else f"{name}.md")
-        if not path.exists():
+        """Resources garmin-coach://knowledge/{history,coach-notes,coaching-state,body-log}: the owner's file
+        verbatim (no refresh)."""
+        files = {"coaching-state": STATE_FILE, "body-log": BODY_LOG_FILE}
+        path = self.app.paths.config_dir / files.get(name, f"{name}.md")
+        # the body log is read under its lock: a reader holding it open makes the writer's replace fail on Windows
+        raw = body_m.read_log_bytes(self.app.paths) if name == "body-log" else (
+            path.read_bytes() if path.exists() else None)
+        if raw is None:
             return f"_{path.name} not found in the garmin-coach config folder._\n"
-        return path.read_text(encoding="utf-8")
+        return _decode_verbatim(raw)
 
     # -- ranges ---------------------------------------------------------------------------------------------------
     def _range_tiers(self, conn: sqlite3.Connection, s: date, e: date) -> tuple[set[Tier], bool]:
@@ -698,22 +798,39 @@ class CoachService:
     @_safe
     def get_weight(self, start: str | None = None, end: str | None = None,
                    max_age_minutes: int | None = None) -> dict[str, Any]:
-        s, e = _range(start, end, self._today(), MAX_WEEK_RANGE, 90)
+        """Weigh-ins from the single accessor (docs/BODY.md "Where weight is shown"). With the body log as
+        source there is no freshness gate and no Garmin call; Garmin's weigh-ins (tiers E, C) are refreshed only
+        when the log is empty."""
+        today = self._today()
+        s, e = _range(start, end, today, MAX_WEEK_RANGE, 90)
+        inputs = load_inputs(self.app.paths, today)
         with self._conn() as conn:
-            fr = self._fresh(conn, {Tier.E, Tier.C}, _max_age(max_age_minutes))
-            rows = [_clean({
-                "date": r["date"], "weight_kg": _r((r["weight_g"] or 0) / 1000, 1) or None, "bmi": _r(r["bmi"]),
-                "body_fat_pct": _r(r["body_fat_pct"]), "muscle_mass_kg": _r((r["muscle_mass_g"] or 0) / 1000) or None,
-                "body_water_pct": _r(r["body_water_pct"]), "source": r["source"],
-            }) for r in conn.execute("SELECT * FROM weight WHERE date BETWEEN ? AND ? ORDER BY ts_gmt LIMIT 400",
-                                     (s.isoformat(), e.isoformat()))]
-        out: dict[str, Any] = {"start": s.isoformat(), "end": e.isoformat(), "weigh_ins": rows}
+            fr = None if inputs.body.rows else self._fresh(conn, {Tier.E, Tier.C}, _max_age(max_age_minutes))
+            history, source = body_m.weigh_ins(conn, inputs, None, e)
+        out: dict[str, Any] = {"start": s.isoformat(), "end": e.isoformat(), "source": source}
+        if inputs.body.problems:  # also when the log has no valid row and another source answers
+            out["problems"] = inputs.body.problems
+        a = inputs.athlete
+        if source == body_m.SOURCE_ATHLETE:
+            out["weigh_ins"] = []
+            out["note"] = "no weigh-ins in the body log nor from Garmin: this is the weight written in athlete.yaml"
+            out["manual_weight"] = {"weight_kg": a.weight_kg, "date": a.weight_date.isoformat() if a.weight_date
+                                    else None, "source": source}
+            return self._reply(fr, **out)
+        rows = [r for r in history if s <= r.date <= e]
+        listed = [r.as_dict() for r in rows]
+        out["weigh_ins"] = listed
         if not rows:
-            a = load_inputs(self.app.paths).athlete
-            out["note"] = "no weigh-ins from Garmin in this range"
-            if a.weight_kg:
-                out["manual_weight"] = {"weight_kg": a.weight_kg, "date": a.weight_date.isoformat() if a.weight_date
-                                        else None, "source": "athlete.yaml"}
+            out["note"] = "no weigh-ins in this range" if source else "no weigh-ins at all"
+        bs = self.app.settings.body
+        summary = body_metrics.summarize(history, e, ftp=a.ftp, morning_window=bs.morning_window,
+                                         outlier_pct=bs.outlier_pct)
+        if summary is not None:
+            summary.pop("weeks", None)
+            out["summary"] = summary  # as of `end`, from the whole history (the trend needs what came before)
+        _fit_weigh_ins(out, listed)
+        if source == body_m.SOURCE_LOG:
+            return out  # a local file: no freshness, and a missing Garmin key is not an error here (D-099 (e))
         return self._reply(fr, **out)
 
     @_safe

@@ -198,6 +198,10 @@ all in kg). `Data` is `"YYYY-MM-DD HH:MM:SS"`, local time; decimals use a dot; a
   hydration (kg) → `water_pct = hydration / weight × 100`, comment → `note`, `source = withings-export`, the time as
   given with its seconds. A time at exactly `00:00:00` is an old entry without a time and is imported with an empty
   `time`. The export carries no fat %, BMI, visceral fat, BMR or heart rate.
+- `water_kg` is an input-only key (`log_weigh_ins`, `body add --water-kg`): converted to `water_pct` with the same
+  formula and rounding as the export's hydration, never stored, so a weigh-in recorded from the chat and found again
+  in the export is `unchanged`. It must be above 0 and below the weight, the result inside the `water_pct` range, and
+  it is refused together with `water_pct`.
 - A comment over 120 characters is cut (119 characters + "…") and the import warns with the line number.
 - The import updates the weigh-ins it holds (it is not fill-only).
 
@@ -233,8 +237,9 @@ tools: a missing Garmin key must not add `error` to a write that succeeded, D-09
 
 - `entries`: 1 to `body.max_entries_per_call` (200) objects with `date` and `weight_kg`, plus the columns above the
   scale gave (`time`, `fat_pct`, `fat_mass_kg`, `muscle_mass_kg`, `bone_mass_kg`, `water_pct`, `bmi`, `visceral_fat`,
-  `bmr_kcal`, `heart_rate_bpm`, `note`). `source`, for the whole call: `manual` (the athlete said the numbers) or
-  `withings` (the assistant read them in the scale's account with its own browser tool). A `source` key inside an
+  `bmr_kcal`, `heart_rate_bpm`, `note`), or `water_kg` instead of `water_pct` (body water in kg as the website shows
+  it; see "Imports"). Lean or fat-free mass is not sent: it is derived from the fat mass. `source`, for the whole
+  call: `manual` (the athlete said the numbers) or `withings` (the assistant read them in the scale's account with its own browser tool). A `source` key inside an
   entry is refused.
 - **All or nothing.** If any entry is not valid (a value out of range, a future date, an unknown key, a `source`
   inside an entry) nothing is written and the answer is `{"error": ..., "invalid": [{"index", "field", "reason"}]}`

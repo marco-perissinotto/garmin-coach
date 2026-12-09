@@ -322,6 +322,7 @@ RULE_TOKENS = ("freshness", "history_loaded", "key_warning", "coaching_state", "
                "do not resend blindly|non rimandare alla cieca",
                # recording rules: never invent, never bend a number, the first weigh-in, who talks to Withings
                "never estimate|mai stimare", "never fill|mai riempire",
+               "`water_kg`", "lean mass is not sent|la massa magra non si manda",
                "never adjust a number to make it pass|non aggiustare mai un numero per farlo passare",
                "never contacts Withings|non contatta mai Withings", "impedance|bioimpedenza",
                "body log is still empty|registro è ancora vuoto", "--from-garmin",

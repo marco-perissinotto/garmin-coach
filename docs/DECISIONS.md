@@ -529,6 +529,11 @@ key added `error` to a write that had succeeded.
 Amendment (2026-12-09): no MCP tool deletes or restores, and the coach never runs `body remove` or `body restore`:
 when a write did not do what was expected it tells the athlete what was written and which command puts the log back
 (D-101 (g)). A reply with an `error` and no `invalid` (an unreadable log, a busy lock) is said as it is, not resent.
+Amendment (2026-12-09): `entries` accept the input-only key `water_kg`. The scale's website shows body water in kg,
+the log keeps `water_pct`, and the coach may not compute: the program converts it with the export's formula
+(`water_kg / weight × 100`, same rounding), so the same weigh-in from the chat and from the export is `unchanged`.
+The file keeps one format (no new column). Lean mass is not accepted: it is derived from the fat mass, so it is not
+stored and the refusal says so.
 
 **D-100 Dashboard weight card: watts per kilo at today's FTP, and what its findings leave out.** The first design asked
 for watts per kilo now, 28 days, 90 days and a year ago, and for a "strong" finding when it rose by 2 % over 90 days

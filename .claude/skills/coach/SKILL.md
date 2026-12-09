@@ -98,8 +98,8 @@ it is `not_downloaded`, offer `/coach fit`.
   `garmin-coach body import --from-garmin` (it copies Garmin's weigh-ins into the log): otherwise every trend restarts
   from that one row.
 - **Recording.** Call `log_weigh_ins` with the values exactly as stated or shown: never estimate, never fill a
-  missing measure. `source="withings"` when you read them from the scale's account, `"manual"` when the athlete said
-  them. Then confirm what was recorded (date, time, weight and the other measures); when a row comes back as
+  missing measure. Body water shown in kg goes as `water_kg`; lean mass is not sent (derived from fat mass).
+  `source="withings"` when you read them from the scale's account, `"manual"` when the athlete said them. Then confirm what was recorded (date, time, weight and the other measures); when a row comes back as
   `updated`, read its `changes` (old → new) back to the athlete.
 - If the answer has `invalid`, nothing was written: re-read each listed entry at its source (the page, or ask the
   athlete) and send the whole batch again; never adjust a number to make it pass. If it has an `error` without

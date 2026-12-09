@@ -25,6 +25,9 @@ from garmin_coach.metrics import body as bm
 from garmin_coach.settings import BODY_LOG_FILE, Paths, Settings
 
 TODAY = date(2026, 10, 28)  # FakeClock's local day
+# Tokens of the brief's body section with every line present. ~90 without notes (the cap was 150 until phase 7.4b);
+# 166 measured with a 120-character note on the newest reading and the "senza nota" line for the morning one.
+BODY_SECTION_CAP = 180
 
 
 def _row(day: date, kg: float, time_: str | None = "07:00", **kw: Any) -> BodyRow:
@@ -265,7 +268,7 @@ def test_brief_with_the_body_log(full, paths: Paths, settings: Settings, clock: 
     assert daily.index("## Recupero") < daily.index("## Peso e composizione") < daily.index("## Attività")
     assert pack.body and pack.body["source"] == "body-log" and pack.body["weigh_ins"] == 66
     section = daily[daily.index("## Peso e composizione"):daily.index("## Attività")]
-    assert fmt.approx_tokens(section) <= 150
+    assert fmt.approx_tokens(section) <= BODY_SECTION_CAP
     assert "| Pesate | Peso medio | Grasso % | Muscoli kg |" in texts["last-28d"]
     assert "massa grassa" in texts["last-28d"] and "**Peso:**" not in texts["last-28d"]
     assert "70.0 kg (tendenza al 28/10, registro pesate)" in texts["athlete"]
@@ -293,13 +296,37 @@ def test_brief_with_garmin_weigh_ins_only(paths: Paths, settings: Settings, conn
     assert not any("Ultima pesata" in f for f in pack.flags)
 
 
+def test_garmin_weigh_ins_never_ask_for_a_note(paths: Paths, settings: Settings, conn: sqlite3.Connection,
+                                               clock: FakeClock) -> None:
+    """Recording the answer would create body-log.csv with one row, and the log, once it has a valid row, replaces
+    Garmin's weigh-ins as the source of every trend (D-097)."""
+    for d, kg in [*((n, 70.0) for n in (5, 4, 3, 2, 1)), (0, 71.2)]:  # 07:00 local, whatever the machine's zone
+        day = TODAY - timedelta(days=d)
+        gmt = datetime(day.year, day.month, day.day, 7).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        conn.execute("INSERT INTO weight (ts_gmt, date, weight_g, source) VALUES (?, ?, ?, 'weight.all')",
+                     (gmt, day.isoformat(), kg * 1000))
+    rows, source = body.weigh_ins(conn, Inputs(), None, TODAY)
+    assert source == "garmin" and len(rows) == 6 and rows[-1].time == "07:00"
+    assert bm.summarize(rows, TODAY, own_log=True)["unexplained"]["pct"] == 1.7  # the same rows in a log would ask
+    pack, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False, names=("daily-brief",))
+    assert pack.body and pack.body["source"] == "garmin" and "unexplained" not in pack.body
+    assert "senza nota" not in texts["daily-brief"]
+    from garmin_coach.dashboard import build as dashboard
+
+    assert "unexplained" not in dashboard.payload(conn, paths, settings, clock=clock)["body"]["summary"]
+
+
 def test_full_state_and_body_block_fit_the_daily_budget(full, paths: Paths, settings: Settings,  # type: ignore[no-untyped-def]  # noqa: F811
                                                         clock: FakeClock) -> None:
     from test_context import test_full_state_fits_the_daily_budget as with_state
 
     rows = [_row(r.date, r.weight_kg, r.time, fat_pct=r.fat_pct, fat_mass_kg=11.11, muscle_mass_kg=55.55,
                  bone_mass_kg=2.95, water_pct=58.4, bmi=22.9, note="dopo la corsa lunga, molto sudato")
-            for r in _real_looking_log() if r.time == "07:10"]
+            for r in _real_looking_log() if r.time == "07:10" and r.date != TODAY]
+    # the body section at its longest (phase 7.4b): a morning weigh-in far from the trend without a note, then an
+    # evening one with a note of the maximum length
+    rows += [_row(TODAY, 71.3, "07:10", fat_pct=15.4, muscle_mass_kg=55.55, water_pct=58.4),
+             _row(TODAY, 71.6, "19:30", fat_pct=15.6, muscle_mass_kg=55.55, water_pct=58.4, note="n" * 120)]
     _write_log(paths, rows)
     with_state(full, paths, settings, clock)  # the coaching state near its cap, then the budget assertion
 
@@ -389,3 +416,107 @@ def test_a_log_without_a_valid_row_does_not_hide_garmin_and_its_problems_are_rep
     assert r["source"] == "garmin" and r["weigh_ins"] and "freshness" in r and r["problems"] == [problem]
     brief = svc.get_daily_brief()
     assert brief["body"]["source"] == "garmin" and any(problem in f for f in brief["flags"])
+
+
+# -- phase 7.4b: notes on weigh-ins ------------------------------------------------------------------------------------
+def test_unexplained_weigh_in() -> None:
+    base = [70.0] * 5  # the mornings before: their median is 70.0
+
+    def unexplained(rows: list[BodyRow], as_of: date = TODAY) -> dict[str, Any] | None:
+        s = bm.summarize(rows, as_of, own_log=True)
+        return s.get("unexplained") if s else None
+
+    assert unexplained(_days([*base, 70.84])) == {"date": TODAY.isoformat(), "time": "07:00", "weight_kg": 70.84,
+                                                  "ref_kg": 70.0, "delta_kg": 0.84, "pct": 1.2}  # NOTE_ASK_PCT
+    assert unexplained(_days([*base, 70.83])) is None  # +1.19 %
+    assert unexplained(_days([*base, 69.1])) == {"date": TODAY.isoformat(), "time": "07:00", "weight_kg": 69.1,
+                                                 "ref_kg": 70.0, "delta_kg": -0.9, "pct": -1.3}
+    # only for the athlete's own log: answering it writes body-log.csv, which would replace Garmin's weigh-ins as
+    # the source of every trend
+    s = bm.summarize(_days([*base, 70.9]), TODAY)
+    assert s is not None and "unexplained" not in s
+    noted = _days(base, end=TODAY - timedelta(days=1)) + [_row(TODAY, 70.9, note="pizza ieri sera")]
+    assert unexplained(noted) is None  # it has its reason
+    yesterday = TODAY - timedelta(days=1)
+    assert unexplained(_days([*base, 70.9], end=yesterday)) is None  # today only: the question is not repeated
+    assert unexplained(_days([*base, 70.9], end=yesterday), yesterday)["date"] == yesterday.isoformat()  # as of then
+    assert unexplained(_days([*base, 70.9]), yesterday) is None  # a past-date summary does not see today's
+    assert unexplained(_days([*base, 73.0])) is None  # excluded as an outlier: the "excluded readings" flag has it
+    assert unexplained([_row(TODAY, 75.0)]) is None and unexplained(_days([70.0, 70.9])) is None  # two mornings needed
+    # a steady loss is not "something different": 0.1 kg a day against the median of the last three mornings
+    assert unexplained(_days([71.0, 70.9, 70.8, 70.7, 70.6, 70.5])) is None
+    # nor is the first weigh-in after weeks away, whatever happened to the weight meanwhile
+    assert unexplained(_days([74.0] * 5, end=TODAY - timedelta(days=30)) + [_row(TODAY, 71.0)]) is None
+    assert unexplained(_days([74.0] * 5, end=TODAY - timedelta(days=8)) + [_row(TODAY, 72.9)]) is None  # one in 7 days
+    # one odd morning among the last three does not move the reference (median 70.0, not the mean 70.5)
+    odd = _days([70.0, 70.0, 70.0], end=TODAY - timedelta(days=2)) + [_row(yesterday, 71.5, note="pizza")]
+    assert unexplained([*odd, _row(TODAY, 70.9)]) == {"date": TODAY.isoformat(), "time": "07:00", "weight_kg": 70.9,
+                                                      "ref_kg": 70.0, "delta_kg": 0.9, "pct": 1.3}
+    # unusual for this athlete: after two weeks of a kilo up and down every other day, one more kilo is not asked
+    # about (+1.4 %, under twice the standard deviation of his own deviations), while on a quiet log it is
+    assert unexplained(_days([70.0, 71.0] * 8 + [70.0, 71.0])) is None
+    assert unexplained(_days([70.0] * 17 + [71.0]))["pct"] == 1.4
+    # days with a note are explained, not usual: three noted pizzas in the month do not hide the fourth
+    month = [_row(TODAY - timedelta(days=18 - i), 71.5 if i in (3, 8, 13) else 70.0,
+                  note="pizza" if i in (3, 8, 13) else None) for i in range(18)]
+    assert unexplained([*month, _row(TODAY, 71.0)])["pct"] == 1.4
+    # mornings only, on both sides: an evening or untimed reading is not compared, and is not a reference
+    before = _days(base, end=yesterday)
+    assert unexplained([*before, _row(TODAY, 71.2, "20:00")]) is None
+    assert unexplained([*before, _row(TODAY, 71.2, None)]) is None
+    assert unexplained(_days(base, end=yesterday, time_="20:00") + [_row(TODAY, 70.9)]) is None
+    # the day's representative weigh-in counts (the morning one), not a later reading
+    assert unexplained([*before, _row(TODAY, 70.1), _row(TODAY, 71.2, "20:00")]) is None
+    assert unexplained([*before, _row(TODAY, 70.9, "07:05"), _row(TODAY, 71.4, "20:00", note="dopo cena")]) == {
+        "date": TODAY.isoformat(), "time": "07:05", "weight_kg": 70.9, "ref_kg": 70.0, "delta_kg": 0.9, "pct": 1.3}
+
+
+def test_fluid_swing_flag_quotes_the_note() -> None:
+    base = _days([70.0, 70.1, 70.0, 69.9, 70.0], end=TODAY - timedelta(days=1))
+    flag = _flags([*base, _row(TODAY, 71.1, note="pizza ieri sera")])
+    assert "non di massa; nota della pesata: «pizza ieri sera»" in flag
+    assert "nota della pesata" not in _flags([*base, _row(TODAY, 71.1)])
+
+
+def _body_section(paths: Paths, settings: Settings, conn: sqlite3.Connection, clock: FakeClock) -> str:
+    _, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False, names=("daily-brief",))
+    daily = texts["daily-brief"]
+    return daily[daily.index("## Peso e composizione"):daily.index("## Attività")]
+
+
+def test_brief_shows_the_note_or_asks_for_one(paths: Paths, settings: Settings, conn: sqlite3.Connection,
+                                              clock: FakeClock) -> None:
+    base = _days([70.0] * 5, end=TODAY - timedelta(days=1))
+    _write_log(paths, [*base, _row(TODAY, 70.9, "07:05", fat_pct=15.0, note="pizza ieri sera")])
+    section = _body_section(paths, settings, conn, clock)
+    assert "Ultima pesata 28/10 07:05: 70.9 kg, grasso 15.0%. Nota: «pizza ieri sera»." in section
+    assert "senza nota" not in section
+    _write_log(paths, [*base, _row(TODAY, 70.9, "07:05")])
+    pack, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False, names=("daily-brief",))
+    assert ("Pesata del 28/10 07:05 senza nota: 70.9 kg, +0.90 kg (+1.3%) rispetto alle pesate delle mattine prima "
+            "(mediana 70.00 kg).") in texts["daily-brief"]
+    # the numbers add up also when the median falls between two weigh-ins: 70.05 + 0.85 = 70.9
+    _write_log(paths, [_row(TODAY - timedelta(days=2), 70.0), _row(TODAY - timedelta(days=1), 70.1), _row(TODAY, 70.9)])
+    assert "70.9 kg, +0.85 kg (+1.2%) rispetto alle pesate delle mattine prima (mediana 70.05 kg)." in (
+        _body_section(paths, settings, conn, clock))
+    _write_log(paths, [*base, _row(TODAY, 70.9, "07:05")])
+    assert "Nota:" not in texts["daily-brief"]
+    assert pack.body and pack.body["unexplained"] == {"date": "2026-10-28", "time": "07:05", "weight_kg": 70.9,
+                                                      "ref_kg": 70.0, "delta_kg": 0.9, "pct": 1.3}
+    _write_log(paths, [*base, _row(TODAY, 70.3, "07:05")])  # an ordinary morning: neither line
+    section = _body_section(paths, settings, conn, clock)
+    assert "senza nota" not in section and "Nota:" not in section
+
+
+def test_body_section_stays_within_its_cap_with_the_longest_note(full, paths: Paths, settings: Settings,  # type: ignore[no-untyped-def]  # noqa: F811
+                                                                 clock: FakeClock) -> None:
+    """Every line present. The note (120 characters at most) and the "senza nota" line are about two weigh-ins only
+    when the newest reading is an evening one: that is the worst case measured here."""
+    rows = [r for r in _real_looking_log() if r.date != TODAY]
+    rows += [_row(TODAY, 71.3, "07:10", fat_pct=15.4, muscle_mass_kg=55.2, water_pct=58.4),  # +1.9 %, no note
+             _row(TODAY, 71.6, "19:30", fat_pct=15.6, muscle_mass_kg=55.2, water_pct=58.4, note="n" * 120)]
+    _write_log(paths, rows)
+    section = _body_section(paths, settings, full, clock)
+    assert "senza nota" in section and "Nota: «" + "n" * 120 + "»." in section and "Composizione" in section
+    assert "pendenza" in section and "W/kg" in section
+    assert fmt.approx_tokens(section) <= BODY_SECTION_CAP

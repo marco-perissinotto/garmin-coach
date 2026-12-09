@@ -44,7 +44,14 @@ a ready question to paste into the chat; `open_dashboard` returns the same findi
    weight of each day as a point with the trend as a line (an excluded reading stays visible, marked), the 28-day
    means of fat % and muscle mass from morning weigh-ins, and a table of today, 28 days, 90 days and a year ago for
    weight, fat %, fat mass, fat-free mass, muscle mass and watts per kilo. An excluded reading never stretches the
-   weight axis: beyond it, its ring sits on the chart's edge and the tooltip and the table view have its value. With
+   weight axis: beyond it, its ring sits on the chart's edge and the tooltip and the table view have its value. The
+   notes of the weigh-ins (docs/BODY.md, free text such as «pizza ieri sera») show where they explain a number: the
+   newest weigh-in's note under the tiles; a dark core on the points of the days that have one, with a legend entry
+   «Con nota»; the note as a wrapping row in the weight chart's tooltip and as a «Nota» column in its table view
+   (only for a log that has notes). The note under the tiles carries its weigh-in's time: it is the newest
+   weigh-in's, which need not be the morning one the chart shows. When the packs' summary has `unexplained` (this
+   morning's weigh-in unusually far from the last mornings, no note; body log only, docs/METRICS.md), one line says
+   so, with the time, and tells the athlete to give the coach the reason. With
    only the weight of `athlete.yaml`, or with weigh-ins that are all older than the page's three years, there is no
    card: «I tuoi valori» gets one line with that weight and its source. Without any weight there is neither.
 9. **Plan and events**: the coaching state (plan, conditions, open decisions, symptoms) and the events with phase.
@@ -67,7 +74,7 @@ Every chart has a table view, a legend when it has two series or more, a tooltip
 | Health metrics | 7-day mean against the mean of the 90 days before; out of the usual when the difference exceeds 0.75 daily standard deviations; whether that is good or bad depends on the metric (HRV up good, resting HR up bad, steps neither). Daily totals (stress, Body Battery high, steps) leave out today, which is still partial. |
 | Illness signal | Resting HR at least 4 bpm above its 60-day mean and HRV below Garmin's normal range, both today and yesterday. |
 | Patterns | HRV the night after the hardest 20 % of training days and after rest days, against the 7 nights before (last 365 days, at least 8 cases each); the morning weight after the same hardest days and after rest days, against the mean of the morning weights of the week up to that day (the 7 days ending on the hard or rest day itself, at least 3 weigh-ins; accepted morning weigh-ins only, same counts; a day without a `metrics_daily` row, i.e. before Garmin's history, is not a rest day; the sentence explains a difference only when the two cases are at least 0.2 kg apart); sleep after sessions ending after 19:30 against before 17:00; sleep by night of the week (last 182 days). Associations with their counts, not causes. |
-| Weight card (`body_block`) | One source (`body.weigh_ins`, D-097: the body log, else Garmin's weigh-ins, else `athlete.yaml`) and the packs' own numbers: `summary` is `metrics/body.summarize` as of today (docs/METRICS.md). `series`: one entry per day with a weigh-in in the last three years, the day's representative weight, whether the outlier guard excluded it, the gap-aware trend after the last accepted day (an excluded day keeps the previous value), and the 28-day means of fat % and muscle mass from accepted morning weigh-ins (none under 8 values). `table`: for today, 28, 90 and 365 days ago, the trend as of that day (none when no weigh-in was accepted in the 10 days before it: the limit of the "old weigh-in" flag, so the card never shows as a day's weight a trend the findings call out of date; the «Watt per chilo» tile follows the table's «Oggi»), the same 28-day means for fat %, fat mass, fat-free mass and muscle mass, and watts per kilo as **today's** `athlete.ftp` over that day's weight (D-100); a row without any value is left out. `n` counts the weigh-ins behind the findings. |
+| Weight card (`body_block`) | One source (`body.weigh_ins`, D-097: the body log, else Garmin's weigh-ins, else `athlete.yaml`) and the packs' own numbers: `summary` is `metrics/body.summarize` as of today (docs/METRICS.md). `series`: one entry per day with a weigh-in in the last three years, the day's representative weight, whether the outlier guard excluded it, the gap-aware trend after the last accepted day (an excluded day keeps the previous value), the 28-day means of fat % and muscle mass from accepted morning weigh-ins (none under 8 values), and `note`, the note of that day's representative weigh-in (none without one; an evening reading's note is not the day's). `table`: for today, 28, 90 and 365 days ago, the trend as of that day (none when no weigh-in was accepted in the 10 days before it: the limit of the "old weigh-in" flag, so the card never shows as a day's weight a trend the findings call out of date; the «Watt per chilo» tile follows the table's «Oggi»), the same 28-day means for fat %, fat mass, fat-free mass and muscle mass, and watts per kilo as **today's** `athlete.ftp` over that day's weight (D-100); a row without any value is left out. `n` counts the weigh-ins behind the findings. |
 
 ## Findings (`dashboard/insights.py`)
 
@@ -106,3 +113,7 @@ loss; the weight pattern with and without enough cases and with a log longer tha
 reaching the page. `tests/dom_stub.js` runs the page's script under Node on a minimal DOM (`node --check` only proves
 it parses): the page with Garmin's weigh-ins, a body log with an excluded reading (the axis, the ring on the edge),
 an old last weigh-in, `athlete.yaml` only, a log older than three years, no weight, and a payload without `body`.
+The stub also walks a chart's tooltips as the keyboard does (focus on the plot, then the left arrow), so the tooltip
+code runs: the notes of the weigh-ins in the weight chart's tooltip, table view and card, the mark on the noted days,
+a note written as markup reaching the page as text, the `unexplained` line, and a chart without notes keeping its
+tooltip.

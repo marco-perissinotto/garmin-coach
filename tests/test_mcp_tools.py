@@ -779,3 +779,37 @@ def test_server_instructions_point_to_the_rules() -> None:
 
     assert 'get_context_pack(name="instructions")' in INSTRUCTIONS and "key_warning" in INSTRUCTIONS
 
+
+def test_log_weigh_ins_adds_a_note_to_a_weigh_in_already_recorded(svc: CoachService) -> None:
+    """Phase 7.4b: the brief's `unexplained` gives date, time and weight; the athlete's answer lands on that row."""
+    svc.log_weigh_ins([{"date": "2026-10-27", "time": "07:12", "weight_kg": 71.3, "fat_pct": 15.5}], source="withings")
+    r = svc.log_weigh_ins([{"date": "2026-10-27", "time": "07:12", "weight_kg": 71.3, "note": "pizza ieri sera"}],
+                          source="manual")
+    assert _counts(r) == (0, 1, 0) and "error" not in r
+    assert r["rows"] == [{"status": "updated", "date": "2026-10-27", "time": "07:12", "weight_kg": 71.3,
+                          "fat_pct": 15.5, "source": "withings", "note": "pizza ieri sera",
+                          "changes": {"note": [None, "pizza ieri sera"]}}]
+    assert r["last_weigh_in"]["note"] == "pizza ieri sera" and len(body_m.load_body_log(svc.app.paths).rows) == 1
+    again = svc.log_weigh_ins([{"date": "2026-10-27", "weight_kg": 71.3, "note": "pizza ieri sera"}], source="manual")
+    assert _counts(again) == (0, 0, 1)
+    long = svc.log_weigh_ins([{"date": "2026-10-27", "weight_kg": 71.3, "note": "x" * 121}], source="manual")
+    assert long["invalid"] == [{"index": 0, "field": "note", "reason": "is too long (121 characters, max 120)"}]
+    w = svc.get_weight("2026-10-27", "2026-10-27")
+    assert w["weigh_ins"][0]["note"] == "pizza ieri sera" and w["weigh_ins"][0]["source"] == "withings"
+
+
+def test_a_note_sent_with_the_time_lands_on_that_weigh_in_and_no_other(svc: CoachService) -> None:
+    """Why the coach sends the time: without it the note went to another row of the day, or made a new one."""
+    svc.log_weigh_ins([{"date": "2026-10-27", "time": "02:30", "weight_kg": 71.0},
+                       {"date": "2026-10-27", "time": "07:00", "weight_kg": 71.06, "fat_pct": 15.5}], source="withings")
+    svc.log_weigh_ins([{"date": "2026-10-27", "weight_kg": 72.0}], source="manual")  # a third one, dictated: no time
+    r = svc.log_weigh_ins([{"date": "2026-10-27", "time": "07:00", "weight_kg": 71.06, "note": "cena salata"}])
+    assert _counts(r) == (0, 1, 0) and r["rows"][0]["changes"] == {"note": [None, "cena salata"]}
+    rows = {x.time: x for x in body_m.load_body_log(svc.app.paths).rows}
+    assert len(rows) == 3 and rows["07:00"].note == "cena salata" and rows["07:00"].source == "withings"
+    assert (rows["02:30"].note, rows["02:30"].weight_kg, rows[None].note, rows[None].weight_kg) == (None, 71.0, None, 72.0)
+    # a weigh-in without a time is addressed without one
+    r = svc.log_weigh_ins([{"date": "2026-10-27", "weight_kg": 72.0, "note": "vestito"}])
+    assert _counts(r) == (0, 1, 0) and r["rows"][0]["changes"] == {"note": [None, "vestito"]}
+    rows = {x.time: x for x in body_m.load_body_log(svc.app.paths).rows}
+    assert len(rows) == 3 and rows[None].note == "vestito" and rows["07:00"].note == "cena salata"

@@ -137,8 +137,23 @@ Flags (appended to the brief's flags):
 | Last weigh-in is old | the last **accepted** weigh-in (the one the trend rests on) is more than 10 days old, so a newer reading excluded as an outlier does not hide it; only when the source is the body log (Garmin's or a hand-written weight would flag forever) |
 | Fast loss | slope ≤ −0.75 % of body weight per week; ≤ −1 % with stronger wording (a fuelling risk in training) |
 | Gain | slope ≥ +0.5 % per week |
-| Fluid swing | the last representative weight (today or yesterday) differs by ≥ 1.5 % from the day before's, both morning weigh-ins (an afternoon reading followed by a morning one is a kilo apart as a matter of course) |
+| Fluid swing | the last representative weight (today or yesterday) differs by ≥ 1.5 % from the day before's, both morning weigh-ins (an afternoon reading followed by a morning one is a kilo apart as a matter of course); the flag quotes the newer weigh-in's note when it has one |
 | Lean share of a loss | 28-day mean down by ≥ 1.0 kg with ≥ 40 % of it fat-free mass ("da confermare"); above 100 % (the fat mass went up while the weight went down) the sentence says so in words instead of a percentage |
 | Excluded readings | outliers in the last 14 days, with their number |
+
+**Unexplained weigh-in** (`unexplained` in the summary, a line of the brief's section, not a flag; only when the
+source is the body log): today's representative weigh-in, when it is a morning one, is accepted and has no `note`,
+is unusually far from the recent mornings. The reference (`ref_kg`) is the median of the last 3 accepted morning
+weights of the 7 days before it (at least 2): close in time, so a steady loss or the first weigh-in after weeks away
+is not "something different", and one odd morning does not move it. "Unusually far": at least `NOTE_ASK_PCT` (1.2 %
+of body weight, on the percentage rounded to two decimals) and at least twice the standard deviation of the same
+deviation over the athlete's own last 28 days (8 values at least, days with a note left out), so a weight that
+swings by a kilo every day is not asked about every other morning. Simulated on 140 days with a day-to-day noise
+of 0.3 to 0.7 kg, stable or losing up to 0.75 kg a week: 1 to 8 % of the days with daily weigh-ins, up to 18 %
+weighing every other day during the fastest loss. A single +1.0 kg morning is asked about in roughly two cases
+out of three at 0.3 kg of noise, one in three at 0.5 kg: it is a prompt for the unusual, not a detector. It carries `date`, `time` and `weight_kg` of
+the stored row, `ref_kg`, `delta_kg` and `pct` (weigh-in minus reference); the coach asks what was different and
+records the answer as that weigh-in's note (D-101). A note is context: it never changes a metric and never excludes
+a weigh-in.
 
 Problems of the file itself (unreadable rows, a broken header) are reported with the other personal files.

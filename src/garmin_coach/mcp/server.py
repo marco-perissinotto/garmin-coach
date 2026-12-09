@@ -234,8 +234,11 @@ def build_server(app: App, *, http_token: str | None = None, port: int = 8765) -
     def log_weigh_ins(entries: Annotated[list[dict[str, Any]], Field(description=(
                           "1 to 200 weigh-ins. Each: date (YYYY-MM-DD) and weight_kg, plus what the scale gave: time "
                           "(HH:MM, local), fat_pct, fat_mass_kg, muscle_mass_kg, bone_mass_kg, water_pct, bmi, "
-                          "visceral_fat, bmr_kcal, heart_rate_bpm, note (max 120 characters). Leave out what is not "
-                          "known; no other key."))],
+                          "visceral_fat, bmr_kcal, heart_rate_bpm, note (what was different that day, the athlete's "
+                          "words, max 120 characters). Leave out what is not known; no other key. A weigh-in already "
+                          "in the body log gets a note by sending its date, time and weight_kg exactly as stored, "
+                          "with the note (not Garmin's weigh-ins: the first row written makes the log the source "
+                          "of every trend)."))],
                       source: Annotated[Literal["manual", "withings"], Field(description=(
                           "manual = the athlete said the numbers; withings = read from the scale's account. For the "
                           "whole call."))] = "manual") -> dict[str, Any]:

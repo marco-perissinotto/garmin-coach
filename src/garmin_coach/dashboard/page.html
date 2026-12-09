@@ -101,6 +101,7 @@ figcaption .desc { color: var(--ink2); font-size: 13px; }
 .tip .r { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
 .tip .r b { font-weight: 650; min-width: 3ch; }
 .tip .r span:last-child { color: var(--ink2); }
+.tip .n { color: var(--ink2); margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--grid); max-width: 240px; white-space: normal; overflow-wrap: anywhere; }
 .axis text, .lbl { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .endlbl { fill: var(--ink2); font-size: 12px; }
 .tbl-wrap { overflow-x: auto; margin-top: 8px; }
@@ -264,10 +265,11 @@ function legend(fig, items) {
     el("span", null, el("i", { class: kind === "rect" ? "key-rect" : kind === "dot" ? "key-dot" : kind === "ring" ? "key-ring" : "key-line", style: kind === "ring" ? `border-color:${color}` : `background:${color}` }), label)));
   fig._legend.hidden = items.length < 2;
 }
-function tableView(fig, head, rows) {
+function tableView(fig, head, rows, left) {  // left: indexes of the text columns after the first (the others are numbers, right-aligned)
+  const cls = i => i && !(left || []).includes(i) ? "r" : null;
   fig._table = () => {
-    const t = el("table", null, el("thead", null, el("tr", null, head.map((h, i) => el("th", { class: i ? "r" : null, text: h })))),
-      el("tbody", null, rows().map(r => el("tr", null, r.map((c, i) => el("td", { class: i ? "r" : null, text: c }))))));
+    const t = el("table", null, el("thead", null, el("tr", null, head.map((h, i) => el("th", { class: cls(i), text: h })))),
+      el("tbody", null, rows().map(r => el("tr", null, r.map((c, i) => el("td", { class: cls(i), style: left && !left.includes(i) ? "white-space:nowrap" : null, text: c }))))));  // beside a text column the dates and numbers stay on one line
     fig._tview.replaceChildren(t);
   };
   if (!fig._tview.hidden) fig._table();
@@ -282,7 +284,8 @@ function mount(fig, draw) {
 // series: {name, color, kind: line|points|band|area|diverge, values, lo, hi, width, fmt, emph, endLabel, ring}
 // cfg.xDomain: [first, last] widens the x axis beyond the data (sparse series shown over the whole period);
 // series.offScale: the series does not stretch the y axis (a point beyond it is drawn on the edge; the tooltip has its value);
-// cfg.minSpan: the least y range shown (a flat series is not blown up into noise); cfg.yAuto: tick labels get the decimals the tick step needs
+// cfg.minSpan: the least y range shown (a flat series is not blown up into noise); cfg.yAuto: tick labels get the decimals the tick step needs;
+// cfg.tipNote: i => free text for that x or null, shown as a wrapping row under the tooltip's values; series.r: the radius of its points
 function lineChart(fig, cfg) {
   const host = fig._body, W = Math.max(host.clientWidth, 260), H = cfg.height || 220;
   const m = { l: 40, r: cfg.endLabels ? 92 : 10, t: 10, b: 22 };
@@ -330,7 +333,7 @@ function lineChart(fig, cfg) {
     } else if (s.kind === "points") {
       const gp = sv("g");
       const cy = v => s.offScale ? Math.min(Math.max(Y(v), m.t), m.t + ph) : Y(v);  // a point off the scale sits on its edge
-      s.values.forEach((v, i) => { if (v != null) gp.append(sv("circle", { cx: X(xs[i]), cy: cy(v), r: 3.5, style: s.ring ? `fill:none;stroke:${s.color};stroke-width:1.5` : `fill:${s.color};opacity:${s.opacity || .45}` })); });
+      s.values.forEach((v, i) => { if (v != null) gp.append(sv("circle", { cx: X(xs[i]), cy: cy(v), r: s.r || 3.5, style: s.ring ? `fill:none;stroke:${s.color};stroke-width:1.5` : `fill:${s.color};opacity:${s.opacity || .45}` })); });
       svg.append(gp);
     } else if (s.kind === "diverge") {
       const zero = Y(0);
@@ -385,6 +388,8 @@ function lineChart(fig, cfg) {
     }
     tip.replaceChildren(el("div", { class: "h", text: cfg.numeric ? (cfg.xTip || nf)(cfg.x[i]) : dmy(cfg.x[i]) }),
       ...rows.map(([n, v, c]) => el("div", { class: "r" }, el("i", { class: "key-line", style: `background:${c}` }), el("b", { text: v }), el("span", { text: n }))));
+    const note = cfg.tipNote ? cfg.tipNote(i) : null;
+    if (note) tip.append(el("div", { class: "n", text: note }));
     tip.style.display = "block";
     const tw = tip.offsetWidth, left = cx + 12 + tw > W ? cx - 12 - tw : cx + 12;
     tip.style.left = Math.max(0, left) + "px"; tip.style.top = (m.t + 4) + "px";
@@ -774,6 +779,9 @@ function bodyCard(B) {
     s.mean28_kg == null ? null : ["Media 28 giorni", kg(s.mean28_kg)],
     s.slope_kg_week == null ? null : ["Variazione a settimana", sgn(s.slope_kg_week, 2) + " kg", `${s.slope_pct_week == null ? "" : sgn(s.slope_pct_week, 1) + "% del peso · "}ultimi 28 giorni`],
     wkgNow == null ? null : ["Watt per chilo", nf(wkgNow, 2) + " W/kg", B.ftp ? `con l'FTP di ${B.ftp} W` : null]]));
+  if (last.note) card.append(el("p", { class: "sub", style: "font-size:14px;overflow-wrap:anywhere", text: `Nota dell'ultima pesata${last.time ? ` (${last.time})` : ""}: «${last.note}»` }));
+  const u = s.unexplained;  // this morning's weigh-in well off the recent mornings and without a note: the coach asks, here a reminder
+  if (u && u.delta_kg != null) card.append(el("p", { class: "muted", text: `La pesata di stamattina${u.time ? ` (${u.time})` : ""} è ${nf(Math.abs(u.delta_kg), 2)} kg ${u.delta_kg > 0 ? "sopra" : "sotto"} le ultime pesate del mattino${u.pct == null ? "" : ` (${sgn(u.pct, 1)}%${u.ref_kg == null ? "" : `, mediana ${nf(u.ref_kg, 2)} kg`})`} e non ha una nota. Se c'è un motivo (cena, sale, vestiti, orario), dillo al coach: lo annota accanto alla pesata.` }));
   // the three charts share the x axis: from the start of the period (or of the log) to today, so an old last weigh-in shows as a gap
   const domain = () => { const start = rangeStart(); return [T.dates[0] > start ? T.dates[0] : start, D.today]; };
   const trend = fillGaps(T.trend);  // the trend does not move on an excluded day
@@ -784,13 +792,18 @@ function bodyCard(B) {
     card.style.scrollMarginTop = ((bar ? bar.offsetHeight : 0) + 12) + "px";
     const start = rangeStart(); let i = T.dates.findIndex(d => d >= start); if (i < 0) i = T.dates.length;
     const x = T.dates.slice(i), w = T.weight.slice(i), ex = (T.excluded || []).slice(i), tr = trend.slice(i), anyEx = ex.some(Boolean);
-    legend(fw, [["Tendenza", "var(--accent)"], ["Pesata del giorno", "var(--accent)", "dot"], ...(anyEx ? [["Esclusa dalle medie", "var(--ink2)", "ring"]] : [])]);
+    const nt = (T.note || []).slice(i), anyNote = nt.some(Boolean);  // what the athlete wrote about a weigh-in: free text
+    legend(fw, [["Tendenza", "var(--accent)"], ["Pesata del giorno", "var(--accent)", "dot"], ...(anyEx ? [["Esclusa dalle medie", "var(--ink2)", "ring"]] : []), ...(anyNote ? [["Con nota", "var(--ink)", "dot"]] : [])]);
     lineChart(fw, { x, xDomain: domain(), series: [
       { name: "Pesata del giorno", kind: "points", color: "var(--accent)", values: w.map((v, k) => ex[k] ? null : v), opacity: x.length > 60 ? .3 : .85 },
       // offScale: somebody else's 55 or 78 kg must not squash the athlete's own kilo and a half into a sliver
       ...(anyEx ? [{ name: "Esclusa dalle medie", kind: "points", ring: true, offScale: true, color: "var(--ink2)", values: w.map((v, k) => ex[k] ? v : null) }] : []),
-      { name: "Tendenza", color: "var(--accent)", values: tr, width: x.length > 60 ? 2.5 : 2 }], yAuto: true, minSpan: 2, tipFmt: kg, height: tall ? 300 : 220, aria: "Peso e tendenza" });
-    tableView(fw, ["Giorno", "Peso", "Tendenza", ""], () => x.map((d, k) => [dmy(d), kg(w[k]), tr[k] == null ? "–" : kg(tr[k]), ex[k] ? "esclusa" : ""]).reverse());
+      { name: "Tendenza", color: "var(--accent)", values: tr, width: x.length > 60 ? 2.5 : 2 },
+      // a dark core on the days with a note, drawn last so it stays visible; off the scale it sits on the edge like the ring it marks
+      ...(anyNote ? [{ name: "Con nota", kind: "points", color: "var(--ink)", r: 2, opacity: 1, offScale: true, noTip: true, values: w.map((v, k) => nt[k] ? v : null) }] : [])],
+      yAuto: true, minSpan: 2, tipFmt: kg, tipNote: k => nt[k] ? `Nota: ${nt[k]}` : null, height: tall ? 300 : 220, aria: "Peso e tendenza" });
+    const noted = (T.note || []).some(Boolean);  // the column only for a log that has notes at all
+    tableView(fw, ["Giorno", "Peso", "Tendenza", "", ...(noted ? ["Nota"] : [])], () => x.map((d, k) => [dmy(d), kg(w[k]), tr[k] == null ? "–" : kg(tr[k]), ex[k] ? "esclusa" : "", ...(noted ? [nt[k] || ""] : [])]).reverse(), [4]);
   });
   const meanFig = (title, desc, key, name, fmt, minSpan) => {
     const fig = figure(title, desc);

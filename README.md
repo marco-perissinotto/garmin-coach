@@ -214,6 +214,15 @@ Withings e non scrive su Garmin: il registro si riempie in uno di questi modi.
 - **Correggere.** Un numero letto da una pagina può essere sbagliato: il file si apre e si corregge con un editor o
   un foglio di calcolo, e `garmin-coach body remove DATA [ORA]` toglie una pesata. Le pesate lontane più del 3% dalla
   mediana recente restano nel registro ma sono escluse dalle medie e segnalate nel brief.
+- **Note.** Ogni pesata può avere una nota di 120 caratteri al massimo, per quello che quel giorno era diverso dal
+  solito: «pizza ieri sera», «vestito», «prima del bagno», «dopo il volo». Basta dirlo mentre registri la pesata, o
+  dopo («la pesata di stamattina era dopo una cena salata»); vale per le pesate del registro, non per quelle
+  lette da Garmin. Se la pesata di stamattina è insolitamente lontana
+  da quelle delle ultime mattine (almeno l'1,2% del peso, e più delle tue oscillazioni abituali) e non ha una nota,
+  il brief lo segnala e il coach ti chiede cosa c'era di diverso, una volta nella conversazione; se non lo sai, non
+  insiste. Le tue condizioni abituali (mattino, dopo il bagno, senza vestiti) si dicono al coach una volta e restano
+  tra le sue note. Una nota spiega una pesata e non la toglie dalle medie: per quello ci sono la tendenza, che
+  smorza le oscillazioni di un giorno, e l'esclusione automatica oltre il 3%.
 - **Dove si vede.** Nel brief del giorno (ultima pesata, tendenza, medie a 7 e 28 giorni, pendenza, W/kg, confronto
   della composizione a 28 giorni dalle pesate del mattino), nel pack delle 4 settimane, nel profilo, in
   `get_weight` e nella scheda «Peso e composizione» della [dashboard](#la-dashboard). I dettagli sono in

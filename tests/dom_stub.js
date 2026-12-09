@@ -54,6 +54,22 @@ Object.assign(globalThis, {
   requestAnimationFrame: fn => frames.push(fn),
 });
 
+// The tooltips of a chart's last `n` points, newest first, as the keyboard shows them: focus on the plot, then the left
+// arrow. Each is {text, note}: the whole tooltip and its note row (null without one).
+function tips(svg, n) {
+  const hit = svg.querySelectorAll("rect").find(r => r.attrs.tabindex != null), seen = [];
+  if (!hit) return seen;
+  const fire = (type, ev) => { for (const fn of hit.listeners[type] || []) fn({ preventDefault() {}, ...ev }); };
+  const read = () => {
+    const tip = svg.parentNode.querySelector(".tip"), note = tip && tip.querySelector(".n");
+    seen.push({ text: tip && tip.style.display === "block" ? tip.textContent : null, note: note ? note.textContent : null });
+  };
+  fire("focus"); read();
+  for (let k = 1; k < n; k++) { fire("keydown", { key: "ArrowLeft" }); read(); }
+  fire("blur");
+  return seen;
+}
+
 const out = { error: null, decimal: (1.5).toLocaleString("it-IT") };
 try {
   new Function(script)();
@@ -69,7 +85,11 @@ try {
     out.bodyTicks = svg.querySelectorAll("text").filter(t => t.attrs["text-anchor"] === "end").map(t => t.textContent);
     out.bodyPoints = svg.querySelectorAll("circle").map(c => +c.attrs.cy);
     out.bodyPlot = svg.querySelectorAll("rect").map(r => [+r.attrs.y, +r.attrs.y + +r.attrs.height])[0];
+    out.bodyMarks = svg.querySelectorAll("circle").filter(c => c.attrs.r === "2").length;  // the cores on the noted days
+    out.bodyTips = tips(svg, 5);  // read last: the tooltip's text is inside the card
   }
+  const health = root.all().find(e => e.id === "health"), other = health && health.querySelector("svg");
+  out.otherTips = other ? tips(other, 1) : [];  // a chart that passes no note (HRV)
 } catch (e) {
   out.error = String(e && e.stack || e);
 }

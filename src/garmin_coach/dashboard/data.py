@@ -689,7 +689,8 @@ def body_block(ctx: Ctx) -> dict[str, Any] | None:
         when = athlete.weight_date
         return {**out, "summary": {"last": {"date": when.isoformat() if when else None,
                                             "weight_kg": athlete.weight_kg}}, "n": None, "series": None, "table": None}
-    summary = body_m.summarize(w.rows, today, ftp=athlete.ftp, morning_window=w.settings.morning_window,
+    summary = body_m.summarize(w.rows, today, ftp=athlete.ftp, own_log=w.source == body_log.SOURCE_LOG,
+                               morning_window=w.settings.morning_window,
                                outlier_pct=w.settings.outlier_pct)
     if summary is None:
         return None
@@ -710,7 +711,9 @@ def body_block(ctx: Ctx) -> dict[str, Any] | None:
         series = {"dates": [d.isoformat() for d in at], "weight": [d.kg for d in shown],
                   "excluded": [d.date in excluded for d in shown], "trend": [round(line[d], 2) for d in at],
                   "fat_pct_28": body_m.measure_means(w.accepted, at, "fat_pct"),
-                  "muscle_kg_28": body_m.measure_means(w.accepted, at, "muscle_mass_kg")}
+                  "muscle_kg_28": body_m.measure_means(w.accepted, at, "muscle_mass_kg"),
+                  # what the athlete wrote about that day's weigh-in ("pizza ieri sera"): free text, shown as text
+                  "note": [d.row.note or None for d in shown]}
 
     accepted_dates = [d.date for d in w.accepted]
     col_dates = [today - timedelta(days=ago) for _, _, ago in BODY_COLUMNS]

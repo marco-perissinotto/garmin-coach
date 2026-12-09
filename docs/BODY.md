@@ -52,6 +52,17 @@ profile file. It never contacts Garmin or Withings and its answer has no `freshn
 - **Safe to repeat.** The merge is the one of the importers (PLAN-BODY §2.3), under the same lock and with the same
   backups as the CLI. Rebuilding the history is the same call repeated in batches.
 
+**Notes** (D-101). `note` (120 characters) says what was different at that weigh-in: a late or salty dinner,
+alcohol, clothes on, before the toilet, another time of day, travel. It is free text, in the athlete's words; the
+usual conditions of the weigh-in are a coach note, written once. A weigh-in already in the log gets its note with a
+`log_weigh_ins` call carrying its `date`, its `time` and its `weight_kg` exactly as stored, plus the `note` (also
+`garmin-coach body add DATE KG --time HH:MM --note "..."`): the row comes back `updated` with `changes.note`, and a
+merge that changes only the note keeps the row's `source`. An empty note keeps the stored one: to remove a note, edit
+the file. When this morning's weigh-in is unusually far from those of the last mornings and has no note, the brief
+says so (`unexplained`, docs/METRICS.md; body log only) and the coach asks, once in the conversation. Garmin's
+weigh-ins cannot carry a note: the first row written to the log would make it the source of every trend. A note
+never excludes a weigh-in from the trends.
+
 What the coach does with it (`/coach weigh`, "registra la pesata", "ricarica tutte le pesate", after `/coach sync`)
 is in the skill (`.claude/skills/coach/SKILL.md`, section "Body data") and, for Claude Desktop, in the
 `instructions` pack; `tests/test_context.py` keeps the two in step.
@@ -63,8 +74,8 @@ in `athlete.yaml`. The source is always named.
 
 | Where | What |
 |---|---|
-| Daily brief, section «Peso e composizione» (after «Recupero») | last weigh-in (the newest one recorded, whatever its time of day) with its measures, trend, 7/28-day means, 28-day slope, W/kg, the 28-day composition comparison from morning weigh-ins; absent when there is no weight at all |
-| Brief flags | old last weigh-in (log only), fast loss, gain, fluid swing, lean share of a loss, excluded readings |
+| Daily brief, section «Peso e composizione» (after «Recupero») | last weigh-in (the newest one recorded, whatever its time of day) with its measures and its note, a line for this morning's weigh-in when it is unusually far from the last mornings and has no note (`unexplained`), trend, 7/28-day means, 28-day slope, W/kg, the 28-day composition comparison from morning weigh-ins; absent when there is no weight at all |
+| Brief flags | old last weigh-in (log only), fast loss, gain, fluid swing (with the weigh-in's note), lean share of a loss, excluded readings |
 | 28-day pack | weekly means of the last 4 weeks (weight, fat %, muscle mass), trend and slope, composition comparison |
 | Athlete pack | the trend weight, its date and source, in the profile line |
 | Dashboard, card «Peso e composizione» in «Salute e recupero» | the weight of each day (one representative weigh-in a day) with the trend line, the 28-day means of fat % and muscle mass, a table of today / 28 days / 90 days / a year ago (weight, composition, W/kg at today's FTP), and findings: fast loss, lean share of a loss, an old weigh-in near the target event, more W/kg, less fat with the lean mass stable; and a «Lo sapevi?» pattern, the weight the morning after a hard day (docs/DASHBOARD.md). The page shows a new weigh-in when it is next rebuilt (`dashboard`, `open_dashboard`, or a sync that stores new data when `dashboard.auto_update` is on and the page exists) |

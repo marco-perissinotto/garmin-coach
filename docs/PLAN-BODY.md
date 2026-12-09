@@ -117,7 +117,9 @@ A weigh-in is identified by `(date, time)`, `time` possibly empty. Adding a row 
 3. Otherwise → a new row.
 
 The `source` alone is not a change (amended in 7.1b): the same weigh-in recorded from the chat and found again in
-the export stays `unchanged`; when another value changes, the source follows the row that brought it.
+the export stays `unchanged`; when another value changes, the source follows the row that brought it. *Amended in
+7.4b (D-101):* a merge that changes only the `note` keeps the stored source: the reason of a weigh-in, dictated in
+the chat, does not turn a reading of the scale into a manual one (the importers follow the same rule).
 
 The result of an add is reported per row as `added`, `updated` (something changed) or `unchanged`. **An `updated`
 row lists every value it replaced** (`changes: {"weight_kg": [74.2, 72.4]}`, old then new), so an overwrite is never
@@ -484,6 +486,82 @@ where it differs from §8:
 
 **Accept (live, owner), still to do:** the dashboard shows the card with a real log and no card (and no error)
 without body data.
+
+### Phase 7.4b — Notes on weigh-ins (asked by the owner on 2026-12-09)
+The owner weighed almost a kilo more one morning after a pizza the evening before, and wants the reason kept with
+the weigh-in (also: clothed or not, before or after the toilet). The `note` column exists since 7.1a (120
+characters, accepted by `body add --note`, `log_weigh_ins` and the Withings export's comments) but nothing reads it.
+This phase makes it work; it adds no column.
+
+Decisions (D-101):
+- **Free text, no fixed fields.** "Clothed" and "toilet" as columns would have to be dictated at every weigh-in and
+  Withings does not give them. The athlete's usual conditions are a coach note, written once ("mi peso al mattino,
+  dopo il bagno, senza vestiti"); the weigh-in's `note` records only what was different that day.
+- **A note never excludes a weigh-in from the trends.** A kilo of water after a pizza moves the trend by about a
+  seventh of it, and the outlier guard already covers 3 %. A manual "do not count this" would become a way to drop
+  the numbers one does not like.
+- **Adding a note to a weigh-in already in the log** is a `log_weigh_ins` call with the same date, time and weight
+  plus `note` (§2.3: same key → merge, reported as `updated` with `changes.note`). Amendment to §2.3: a merge that
+  changes only the note keeps the stored `source` (a note dictated in the chat does not turn a Withings reading
+  into a manual one). A note cannot be cleared from the chat (an empty value keeps the stored one): edit the file.
+
+What to build:
+1. *(Redefined after the review: see "As built" below.)* `metrics/body.py`: `summarize` gains `unexplained` — when the last accepted representative weigh-in is of today
+   or yesterday, has no note and differs from the trend as of the previous accepted day by at least
+   `NOTE_ASK_PCT` (1.0 % of body weight): `{date, weight_kg, delta_kg, pct}`. The fluid-swing flag quotes the note
+   of the newer weigh-in when it has one. No change to any other metric.
+2. Daily brief: the last weigh-in's note after its measures; one line when `unexplained` is there (the deviation,
+   "senza nota"). The section's token cap is re-measured and stated in the test.
+3. Skill and instructions (both languages, mirror test): when the brief has `unexplained`, ask once what was
+   different (dinner, salt, alcohol, clothes, time, toilet, travel) and record the answer as the weigh-in's `note`
+   with `log_weigh_ins`; when recording a weigh-in the athlete comments on, put the comment in `note`; the usual
+   conditions go to the coach notes, once. A note is context for reading one weigh-in, never a reason to drop it.
+   The instructions' token limit is re-measured: tighten the existing text first, raise the limit only if needed.
+4. Dashboard: `body.series.note` (the note of each day's representative weigh-in, or null); the weight chart's
+   tooltip and table view show it.
+5. `body.py::_merge`: the source rule above.
+6. Documents: `docs/BODY.md`, `docs/METRICS.md`, `docs/DASHBOARD.md`, README («Peso e composizione»), D-101.
+
+Tests: `unexplained` raised / not raised (note present, under the threshold, older than yesterday, excluded
+reading, first weigh-in); the flag with a note; the brief with a note and with `unexplained`; the budget; a
+note-only merge keeps the source and reports `changes.note`; `log_weigh_ins` adding a note to an existing weigh-in;
+the mirror test's tokens; the payload's `series.note` and the page (tests/dom_stub.js) showing it.
+
+Work split, as in 7.4 (two agents on disjoint files, one fixed contract, nobody commits; then a review by a separate
+agent on another model with a fresh context, and the fixes before the commit):
+- agent A: `metrics/body.py`, `body.py`, the brief template and builder, the skill, the instructions, their tests,
+  the documents except DASHBOARD.md;
+- agent B: `dashboard/data.py` (`series.note`), `dashboard/page.html`, `tests/dom_stub.js`, the dashboard tests,
+  `docs/DASHBOARD.md`.
+Contract between them: `summary.last.note` (already there), `summary.unexplained` as above, `series.note` aligned
+with `series.dates`.
+
+**Done 2026-12-09**, except the live acceptance below, which is the owner's. As built (D-101):
+- `unexplained` (docs/METRICS.md) is about **this morning's** weigh-in of the **body log**: no note, at least 1.2 %
+  from the median of the last three mornings of the week before and at least twice the athlete's own usual
+  deviation. Not the plan's "today or yesterday, 1.0 % from the trend, any source": see D-101 (f).
+- The brief: `Nota: «…»` after the last weigh-in's measures; one line `Pesata del gg/mm hh:mm senza nota: … kg,
+  ±x kg (±y%) rispetto alle pesate delle mattine prima (mediana z kg).` The section's cap went from 150 to 180
+  tokens; the daily budget of 3 700 holds with the worst case and the coaching state near its cap.
+- The coach adds the note by sending back the `date`, `time` and `weight_kg` of `unexplained` exactly as they are:
+  §2.3 rule 1 updates that row, which comes back `updated` with only `changes.note` and its source unchanged. If
+  other values changed the coach sends the old ones back; if the row comes back `added` the athlete removes it.
+  Only weigh-ins of the body log carry a note.
+- Dashboard (`docs/DASHBOARD.md`): `series.note`; on the card the newest weigh-in's note with its time and the
+  `unexplained` line; a dark core on the points of the noted days with the legend entry «Con nota»; the note in the
+  weight chart's tooltip and in a «Nota» column of its table view. `tests/dom_stub.js` now walks the tooltip with
+  the keyboard.
+- An independent review (another model, fresh context) found 13 points, the two serious ones in the round trip of
+  the note (a Garmin source, a note landing on the wrong weigh-in), and a second round five more: all corrected
+  before the commit, D-101 (f) and (g).
+- Skill and instructions: one rule (section "Body data" / «Peso e composizione»); the instructions' limit went from
+  2 100 to 2 500 tokens (Italian about 2 400, with the rule on how the coach answers, D-102). The owner prefers
+  complete rules to a tight budget.
+- `log_weigh_ins`' description says how to add a note to a weigh-in already recorded.
+
+**Accept (live, owner), still to do:** a weigh-in recorded with "ieri sera pizza" shows the note in the next brief
+and on the chart; a weigh-in a kilo above the trend without a note makes the coach ask, and the answer lands in the
+log.
 
 ### Phase 7.5 — Optional: FIT export (§9), after Q4.
 

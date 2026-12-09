@@ -117,7 +117,10 @@ def test_daily_brief_full_data(full, paths: Paths, settings: Settings, clock: Fa
     assert "Lunghi nel weekend" in texts["athlete"]
     assert "get_daily_brief" in texts["coach-instructions"] and "Test Athlete" not in texts["coach-instructions"]
     # the full rules for clients without the /coach skill (Claude Desktop, a Project), D-090
-    assert fmt.approx_tokens(texts["coach-instructions"]) <= 2100  # 1 800 before the body-log rules (~280 tokens)
+    # 1 800 before the body-log rules (~280 tokens), 2 100 before the rule on weigh-in notes (~270 tokens, D-101):
+    # the Italian text measures about 2 400 with the rule on how to answer. The owner prefers complete rules to a
+    # tight budget: raise this when a rule needs it, do not cut one to fit.
+    assert fmt.approx_tokens(texts["coach-instructions"]) <= 2500
     # files written
     for n in render.PACKS:
         assert (paths.context_dir / f"{n}.md").exists()
@@ -302,7 +305,17 @@ RULE_TOKENS = ("freshness", "history_loaded", "key_warning", "coaching_state", "
                "skipped_type", "not_downloaded", 'scope="fit"', "history.md",
                # body log (docs/PLAN-BODY.md §7.2): the brief block, the write tool's arguments and reply
                "`body`", "`source`", 'source="withings"', '"manual"', "`updated`", "`changes`", "`invalid`",
-               "`unchanged`", "last_weigh_in", "body_log.last", "athlete.yaml", "at most 200|al massimo 200")
+               "`unchanged`", "last_weigh_in", "body_log.last", "athlete.yaml", "at most 200|al massimo 200",
+               # notes on weigh-ins (PLAN-BODY, phase 7.4b): what the brief flags and how the answer is recorded
+               "`note`", "`unexplained`", "`date`", "`time`", "`weight_kg`", "`added`", "at most 120|al massimo 120",
+               "once in the conversation|una volta nella conversazione", "usual conditions|condizioni abituali",
+               "exactly as they are|esattamente come sono", "garmin-coach body remove", "leave it|lascia stare",
+               "`source` is Garmin|`source` è Garmin", "the comment|il commento", "only `note`|la sola `note`",
+               "old values|vecchi valori", "never run it yourself|non eseguirlo tu",
+               "did not give|non ti ho dato", "never a reason to discard|mai un motivo per scartarla",
+               # how the coach answers: the owner found it cold and terse (2026-12-09)
+               "well-articulated|ben articolati", "never telegraphic|mai telegrafico",
+               "explain the reasoning|spiega il ragionamento", "did not ask|non te le ho chieste")
 
 
 @pytest.mark.parametrize("language", ["it", "en"])

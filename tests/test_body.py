@@ -4,6 +4,7 @@ backups, the shared profile folder and the CLI. Offline: nothing here contacts G
 from __future__ import annotations
 
 import json
+import os
 import threading
 from datetime import date, timedelta
 from pathlib import Path
@@ -334,3 +335,44 @@ def test_cli_add_rejects_bad_values(paths: Paths) -> None:
     out = runner.invoke(app_cli, ["body", "add", "2026-10-20", "700"])
     assert out.exit_code == 1 and "outside the accepted range" in out.output
     assert not _file(paths).exists()
+
+
+def test_a_note_alone_does_not_change_the_source(paths: Paths, clock: FakeClock) -> None:
+    """Phase 7.4b (D-101): the reason of a weigh-in, dictated later in the chat, lands on the row the scale gave."""
+    _add(paths, clock, _row(time="07:12", weight_kg=70.4, fat_pct=15.5, source="withings"))
+    res = _add(paths, clock, _row(weight_kg=70.4, note="pizza ieri sera")).results[0]  # manual, without a time
+    assert res.status == "updated" and res.changes == {"note": [None, "pizza ieri sera"]}
+    assert (res.row.source, res.row.time, res.row.fat_pct) == ("withings", "07:12", 15.5)
+    assert _add(paths, clock, _row(weight_kg=70.4, note="pizza ieri sera")).results[0].status == "unchanged"
+    res = _add(paths, clock, _row(time="07:12", weight_kg=70.4, note="pizza e birra")).results[0]
+    assert res.changes == {"note": ["pizza ieri sera", "pizza e birra"]} and res.row.source == "withings"
+    assert _add(paths, clock, _row(time="07:12", weight_kg=70.4, note="")).results[0].status == "unchanged"  # kept
+    # a measure changes too: the source follows the row that brought it, as before
+    res = _add(paths, clock, _row(time="07:12", weight_kg=70.5, note="riletta")).results[0]
+    assert res.changes == {"weight_kg": [70.4, 70.5], "note": ["pizza e birra", "riletta"],
+                           "source": ["withings", "manual"]}
+    assert len(load_body_log(paths).rows) == 1
+
+
+def test_write_retries_while_another_program_holds_the_file(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows: os.replace fails with PermissionError while an antivirus or the sync client has the file open."""
+    real, calls = os.replace, []
+
+    def busy(src: Any, dst: Any) -> None:
+        calls.append(dst)
+        if len(calls) < 3:
+            raise PermissionError("in use")
+        real(src, dst)
+
+    def locked(src: Any, dst: Any) -> None:
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(body.os, "replace", busy)
+    monkeypatch.setattr(body, "REPLACE_WAIT_S", 0)
+    target = paths.config_dir / "body-log.csv"
+    body._write_atomic(target, "date,weight_kg\n")
+    assert len(calls) == 3 and target.read_text(encoding="utf-8") == "date,weight_kg\n"
+    monkeypatch.setattr(body.os, "replace", locked)
+    with pytest.raises(PermissionError):
+        body._write_atomic(target, "x")
+    assert not target.with_name("body-log.csv.tmp").exists() and target.read_text(encoding="utf-8") != "x"

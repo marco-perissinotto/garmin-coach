@@ -352,7 +352,8 @@ def _body(pack: ContextPack, inputs: Inputs, conn: sqlite3.Connection, today: da
         if when is not None and when <= today:
             pack.body["days_since_last"] = (today - when).days
         return []
-    s = body_m.summarize(rows, today, ftp=inputs.athlete.ftp, morning_window=bs.morning_window,
+    s = body_m.summarize(rows, today, ftp=inputs.athlete.ftp, own_log=source == body_log.SOURCE_LOG,
+                         morning_window=bs.morning_window,
                          outlier_pct=bs.outlier_pct, include_flags=True)
     if s is None:  # a past-date brief before the first weigh-in
         return []

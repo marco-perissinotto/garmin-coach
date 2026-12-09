@@ -522,3 +522,50 @@ like health and consistency. (h) From the independent review of 2026-12-08: a re
 explains a difference only when there is one (0.2 kg between hard and rest days); an excluded reading does not
 stretch the weight chart's axis; a lean share above 100 % of a loss (fat up, weight down) is said in words, in the
 brief's flag too; `tests/dom_stub.js` runs the page's script, which `node --check` never did.
+
+**D-101 Notes on weigh-ins: free text that explains, never excludes.** The owner weighed almost a kilo more the
+morning after a pizza and asked to keep the reason with the weigh-in, and perhaps whether he was clothed or had been
+to the toilet. The `note` column existed since 7.1a but nothing read it. (a) No fixed fields: "clothed" and "toilet"
+as columns would have to be dictated at every weigh-in and Withings does not give them; the usual conditions are a
+coach note written once, and `note` holds only what was different that day, in the athlete's words. (b) A note
+never excludes a weigh-in and never changes a metric: a kilo of water moves the trend by about a seventh of it, the
+outlier guard covers 3 %, and a manual "do not count this" would become a way to drop unwelcome numbers. (c) The
+summary gains `unexplained`: this morning's weigh-in, without a note, unusually far from the last mornings
+(docs/METRICS.md). The fluid-swing flag needs two consecutive mornings 1.5 % apart and would have missed the owner's
+own case (+1.3 %). The brief shows it as a line of the body section and the coach asks, once in the conversation.
+(d) The answer is recorded with `log_weigh_ins`, sending back the `date`, `time` and `weight_kg` of `unexplained`
+exactly as they are plus `note`: the same key, so §2.3 rule 1 updates that row and no other. The one change to the
+merge: when only the note changes, the stored `source` stays (a Withings reading explained in the chat is still a
+Withings reading); this holds for the importers too (an export that only adds its comment to a row recorded from the
+chat leaves the source). A note cannot be cleared from the chat. (e) Budgets: the brief's body section 180 tokens
+(was 150), the instructions pack 2 500 (was 2 100; Italian about 2 400). The owner prefers complete rules to a tight
+budget: the limit is raised when a rule needs it, and no rule is cut to fit. (f) What the independent review of
+2026-12-09 changed, all of it in the definition of `unexplained` and in how the answer is sent. It was "today or
+yesterday, 1.0 % from the trend of the days before, any source, answered with date and weight without a time".
+Only the body log: answering for a Garmin weigh-in created `body-log.csv` with one row, which then replaced Garmin's
+52 weigh-ins as the source of every trend (D-097). The time is sent back: without it the note went to another
+weigh-in of the day (an untimed one, a night reading) and overwrote its weight, or, with a weight the coach had
+rounded, made a new row. The median of the last three mornings instead of the trend: the smoothed trend lags a loss
+of 0.5 kg a week by most of the threshold (the question would come on one day in three during a cut), and after a
+gap it is weeks old. The athlete's own noise in the threshold. Mornings only, as the fluid-swing flag already was.
+Today only: nothing records that the coach asked, so yesterday's question came back in every conversation. The page
+and the brief name the time of the weigh-in each line is about: the note shown is the newest weigh-in's, the
+question is about the morning one. (g) From the second round: days with a note are left out of the athlete's
+"usual" deviations (three noted pizzas in a month hid the fourth); the brief's line gives the difference and the
+median with two decimals so the numbers add up, and names the day instead of "this morning" (a past-date brief);
+the rule says that only weigh-ins of the body log carry a note (the tool description still invited one for a
+Garmin weigh-in), and what to do when the row does not come back as expected: other values changed → send the
+old values back; `added` → the athlete removes the row (the first wording sent `body remove` at a row whose
+values had merely changed, which would have deleted a real weigh-in). Seen once while running the suite on
+Windows: replacing the log failed with PermissionError under concurrent writers (something else had the file open
+for a moment, as an antivirus or the shared folder's sync client does); the atomic write now retries the replace a
+few times before giving up.
+
+**D-102 The coach answers with complete, well-articulated messages.** The rules ended with "Rispondi in italiano, in
+modo diretto e concreto", the check-in prompt asked for the reason "in poche righe", and the owner found the coach
+cold and terse (2026-12-09): he prefers every relevant piece of information, and some more, to a tight answer. The
+skill (rule 5), both branches of the instructions pack and the MCP prompts now ask for complete, well-articulated
+messages: the reasoning behind each piece of advice, the data it rests on with the numbers, the useful observations
+nobody asked for, in the tone of a coach who knows the athlete (direct but not cold, never telegraphic). The mirror
+test guards the two phrases. The same preference applies to the rules themselves: the instructions' token limit
+(2 500) is raised when a rule needs it, and no rule is cut to fit (D-101 (e)).

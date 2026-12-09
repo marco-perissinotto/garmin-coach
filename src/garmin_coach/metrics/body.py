@@ -30,6 +30,12 @@ GAIN_PCT_WEEK = 0.5
 FLUID_SWING_PCT = 1.5
 LEAN_SHARE_FLAG = 0.40
 EXCLUDED_DAYS = 14
+# This morning's weigh-in, without a note, this far (% of body weight) from the median of the last 3 morning weigh-ins
+# of the 7 days before it (at least 2), is reported as `unexplained`: the coach asks what was different and records
+# it as the weigh-in's note. Only for the athlete's own log (D-101).
+NOTE_ASK_PCT = 1.2
+NOTE_REF_DAYS, NOTE_REF_N, NOTE_REF_MIN = 7, 3, 2
+NOTE_USUAL_DAYS, NOTE_USUAL_MIN, NOTE_USUAL_SD = 28, 8, 2.0  # ... and from what is usual for this athlete
 COMPOSITION = ("fat_pct", "fat_mass_kg", "fat_free_mass_kg", "muscle_mass_kg", "water_pct")
 
 
@@ -185,7 +191,56 @@ def _weeks(days: Sequence[DayWeight], end: date, n: int = 4) -> list[dict[str, A
     return out
 
 
-def summarize(rows: Sequence[BodyRow], as_of: date, *, ftp: float | None = None,
+def _morning_deviation(accepted: Sequence[DayWeight], i: int) -> tuple[float, float] | None:
+    """(reference, % away from it) of the morning weigh-in ``accepted[i]``: the reference is the median of the last 3
+    accepted morning weights of the 7 days before it; None when it is not a morning weigh-in or has fewer than 2."""
+    a = accepted[i]
+    if not a.morning:
+        return None
+    ref = [d.kg for d in accepted[max(0, i - NOTE_REF_DAYS):i]
+           if d.morning and (a.date - d.date).days <= NOTE_REF_DAYS][-NOTE_REF_N:]
+    if len(ref) < NOTE_REF_MIN:
+        return None
+    med = statistics.median(ref)
+    return med, (a.kg - med) / med * 100
+
+
+def unexplained(accepted: Sequence[DayWeight], as_of: date) -> dict[str, Any] | None:
+    """Today's morning weigh-in when it has no note and is unusually far from the recent mornings.
+
+    The reference is the median of the last 3 accepted morning weights of the 7 days before: close in time, so a
+    steady loss or a return after weeks away is not "something different" (the smoothed trend lags a cut by most of
+    the threshold, and after a gap it is weeks old), and one odd day among the three does not move it. Mornings only,
+    on both sides: an evening reading is a kilo up as a matter of course. "Unusually": at least ``NOTE_ASK_PCT``, and
+    at least ``NOTE_USUAL_SD`` standard deviations of the athlete's own deviations of the last 28 days (8 of them at
+    least, days with a note left out), so somebody whose weight swings by a kilo every day is not asked every other
+    morning. Today only:
+    tomorrow the athlete no longer remembers, and the question would come back in every conversation. ``date``,
+    ``time`` and ``weight_kg`` are the stored row's, so sending them back with a note updates exactly that row
+    (PLAN-BODY §2.3 rule 1)."""
+    if not accepted:
+        return None
+    last = len(accepted) - 1
+    a = accepted[last]
+    dev = None if a.date != as_of or a.row.note else _morning_deviation(accepted, last)
+    if dev is None:
+        return None
+    med, raw = dev
+    first = next(k for k, d in enumerate(accepted) if (a.date - d.date).days < NOTE_USUAL_DAYS)
+    # days with a note are explained, not usual: three pizzas in a month must not hide the fourth
+    usual = [x[1] for k in range(first, last)
+             if not accepted[k].row.note and (x := _morning_deviation(accepted, k)) is not None]
+    limit = NOTE_ASK_PCT
+    if len(usual) >= NOTE_USUAL_MIN:
+        limit = max(limit, round(NOTE_USUAL_SD * statistics.pstdev(usual), 2))
+    pct = round(raw, 2)
+    if abs(pct) < limit:
+        return None
+    return {"date": a.date.isoformat(), "time": a.row.time, "weight_kg": a.kg, "ref_kg": round(med, 2),
+            "delta_kg": round(a.kg - med, 2), "pct": round(pct, 1)}
+
+
+def summarize(rows: Sequence[BodyRow], as_of: date, *, ftp: float | None = None, own_log: bool = False,
               morning_window: Sequence[str] = MORNING_WINDOW, outlier_pct: float = OUTLIER_PCT,
               include_flags: bool = False) -> dict[str, Any] | None:
     """Everything the packs and ``get_weight`` show, as of ``as_of`` (rows after it are ignored: past-date briefs).
@@ -198,10 +253,14 @@ def summarize(rows: Sequence[BodyRow], as_of: date, *, ftp: float | None = None,
     days = representative(rows, morning_window)
     accepted, excluded = screen(days, outlier_pct)
     out: dict[str, Any] = {"weigh_ins": len(rows), "last": last.as_dict(), "days_since_last": (as_of - last.date).days}
-    t = trend(accepted)
+    ts = trend_series(accepted)
+    t = round(ts[-1], 2) if ts else None
     if t is not None:  # always: the first day has no reference, so it is never excluded
         out["trend_kg"] = t
         out["trend_date"] = accepted[-1].date.isoformat()  # the last accepted day: what the trends are based on
+    u = unexplained(accepted, as_of) if own_log else None
+    if u is not None:
+        out["unexplained"] = u
     m7 = _mean([d.kg for d in _window(accepted, as_of, 7)], MEAN7_MIN)
     m28 = _mean([d.kg for d in _window(accepted, as_of, 28)], MEAN28_MIN)
     prev28 = _mean([d.kg for d in _window(accepted, as_of, 28, 28)], MEAN28_MIN)
@@ -252,8 +311,9 @@ def flags(s: dict[str, Any], accepted: Sequence[DayWeight], as_of: date,
         if (as_of - a.date).days <= 1 and (a.date - b.date).days == 1 and a.morning and b.morning:
             swing = (a.kg - b.kg) / b.kg * 100
             if abs(swing) >= FLUID_SWING_PCT:
+                note = f"; nota della pesata: «{a.row.note}»" if a.row.note else ""
                 f.append(f"Peso {a.kg - b.kg:+.1f} kg ({swing:+.1f}%) rispetto al giorno prima: probabile "
-                         "variazione di liquidi (sudorazione, carboidrati, sale), non di massa")
+                         f"variazione di liquidi (sudorazione, carboidrati, sale), non di massa{note}")
     ch = s.get("change")
     if ch and ch["weight_kg"] <= -SHARE_MIN_CHANGE_KG and ch["lean_share"] >= LEAN_SHARE_FLAG:
         # above 1 the fat mass went up while the weight went down: "167 %" of a loss is not a share

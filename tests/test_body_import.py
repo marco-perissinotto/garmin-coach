@@ -93,7 +93,8 @@ def test_reimporting_adds_nothing_and_a_chat_reading_is_not_churned(paths: Paths
     res = add_rows(paths, rows, clock())
     assert res.counts() == {"added": 2, "updated": 1, "unchanged": 0}
     upd = next(r for r in res.results if r.status == "updated")
-    assert upd.changes == {"note": [None, "dopo cena"], "source": ["withings", "withings-export"]}
+    # the export's comment completes the row; a note alone leaves the source as it was (D-101)
+    assert upd.changes == {"note": [None, "dopo cena"]} and upd.row.source == "withings"
 
     again = add_rows(paths, rows, clock())
     assert again.counts() == {"added": 0, "updated": 0, "unchanged": 3} and not again.written

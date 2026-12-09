@@ -22,6 +22,7 @@ import re
 import shutil
 import sqlite3
 import threading
+import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -45,6 +46,7 @@ NUMBERS: dict[str, tuple[float, float, int]] = {
 MEASURES = tuple(NUMBERS)
 SOURCES = ("withings", "withings-export", "manual", "garmin")
 MAX_NOTE_CHARS = 120
+REPLACE_ATTEMPTS, REPLACE_WAIT_S = 6, 0.05  # replacing the log on Windows while something else holds it open
 MERGE_WEIGHT_KG = 0.05  # two readings this close on the same day, ...
 MERGE_MINUTES = 2  # ... at most this far apart (or one without a time), are the same weigh-in
 LOCK_FILE = "body-log.lock"
@@ -380,7 +382,7 @@ def _merge(stored: BodyRow, n: BodyRow) -> dict[str, list[Any]]:
 
     The ``source`` alone is not a change: the same weigh-in recorded from the chat (``withings``) and found again in
     the monthly export (``withings-export``) stays ``unchanged``. When another value changes, the source follows the
-    row that brought it."""
+    row that brought it, unless only the ``note`` changed."""
     changes: dict[str, list[Any]] = {}
     if n.time and n.time != stored.time and (not stored.time or _minutes(n.time) < _minutes(stored.time)):
         changes["time"] = [stored.time, n.time]
@@ -395,7 +397,9 @@ def _merge(stored: BodyRow, n: BodyRow) -> dict[str, list[Any]]:
         if v.strip() and stored.extra.get(k) != v:
             changes[k] = [stored.extra.get(k), v]
             stored.extra[k] = v
-    if changes and n.source != stored.source:
+    # A note alone says nothing about where the measures came from: dictated in the chat for a weigh-in read from
+    # the scale's account, it must not turn a `withings` row into a `manual` one (D-101).
+    if set(changes) - {"note"} and n.source != stored.source:
         changes["source"] = [stored.source, n.source]
         stored.source = n.source
     return changes
@@ -428,7 +432,17 @@ def _write_atomic(path: Path, text: str) -> None:
     try:
         with tmp.open("w", encoding="utf-8", newline="\n") as fh:
             fh.write(text)
-        os.replace(tmp, path)
+        # On Windows the replace fails while anything else has the file open for a moment (an antivirus scan, the
+        # sync client of the shared folder, a reader): seen as an intermittent PermissionError with concurrent
+        # writers. A few short retries; the last error is raised as before.
+        for attempt in range(REPLACE_ATTEMPTS):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == REPLACE_ATTEMPTS - 1:
+                    raise
+                time.sleep(REPLACE_WAIT_S)
     finally:
         tmp.unlink(missing_ok=True)
 

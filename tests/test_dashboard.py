@@ -598,3 +598,73 @@ def test_page_runs_without_a_weight_card(paths: Paths, settings: Settings, conn,
     _write_log(paths, [_row(TODAY - timedelta(days=1500), 71.0)])  # a log, but nothing in the page's three years
     out = _run_page(build.render(build.payload(conn, paths, settings, clock=clock)), tmp_path)
     assert "body" not in out["ids"] and "Nessuna pesata negli ultimi tre anni." in out["text"]
+
+
+# -- notes on weigh-ins (docs/PLAN-BODY.md, phase 7.4b) ---------------------------------------------------------------
+HOSTILE_NOTE = "</script><b>x & co"
+
+
+def _noted_log() -> list[Any]:
+    """Twenty mornings at 72 kg: a note today, one two days ago, a hostile one five days ago, and an evening reading
+    today whose note is not the day's (the morning weigh-in represents the day)."""
+    notes = {0: "vestito, dopo colazione", 2: "pizza ieri sera", 5: HOSTILE_NOTE}
+    rows = [_row(TODAY - timedelta(days=i), 72.0, "07:00", **({"note": notes[i]} if i in notes else {}))
+            for i in range(20)]
+    return [*rows, _row(TODAY, 72.9, "21:00", note="dopo cena")]
+
+
+def test_body_series_carries_the_note_of_each_days_representative_weigh_in(paths: Paths, settings: Settings, conn,  # type: ignore[no-untyped-def]
+                                                                          clock: FakeClock) -> None:
+    _write_log(paths, _noted_log())
+    d = build.payload(conn, paths, settings, clock=clock)
+    s = d["body"]["series"]
+    assert {len(v) for v in s.values()} == {20}
+    assert s["note"][-1] == "vestito, dopo colazione" and s["note"][-3] == "pizza ieri sera"  # not "dopo cena"
+    assert s["note"][-6] == HOSTILE_NOTE and [n for n in s["note"] if n] == [HOSTILE_NOTE, "pizza ieri sera",
+                                                                             "vestito, dopo colazione"]
+    assert d["body"]["summary"]["last"]["note"] == "dopo cena"  # the newest weigh-in as recorded is the evening one
+    html = build.render(d)
+    assert HOSTILE_NOTE not in html and "</script><b>" not in html  # free text cannot close the data block
+    assert _page_data(html)["body"]["series"]["note"][-6] == HOSTILE_NOTE
+
+
+def test_page_shows_the_notes_of_the_weigh_ins(full, paths: Paths, settings: Settings, clock: FakeClock,  # noqa: F811
+                                               tmp_path: Path) -> None:
+    d = build.payload(full, paths, settings, clock=clock)  # Garmin's weigh-ins: no note anywhere
+    d["body"]["summary"].pop("unexplained", None)
+    out = _run_page(build.render(d), tmp_path)
+    assert "Nota" not in out["body"] and "Con nota" not in out["body"] and "non ha una nota" not in out["body"]
+    assert out["bodyMarks"] == 0
+    assert out["bodyTips"][0]["text"] and "72,4 kg" in out["bodyTips"][0]["text"] and out["bodyTips"][0]["note"] is None
+
+    _write_log(paths, _noted_log())
+    d = build.payload(full, paths, settings, clock=clock)
+    d["body"]["summary"].pop("unexplained", None)
+    out = _run_page(build.render(d), tmp_path)
+    # the newest weigh-in, as the tile beside it, with its time: it need not be the morning one the chart shows
+    assert re.search(r"Nota dell'ultima pesata \(\d\d:\d\d\): «dopo cena»", out["body"])
+    assert "Con nota" in out["body"]  # the legend names the mark on the noted days
+    # the table view: a column with each day's note, as text (the hostile one too)
+    assert "Nota" in out["body"] and "pizza ieri sera" in out["body"] and HOSTILE_NOTE in out["body"]
+    # the tooltip, as the keyboard walks back from today: the note of that day, or no note row at all
+    tips = out["bodyTips"]
+    assert [t["note"] for t in tips] == ["Nota: vestito, dopo colazione", None, "Nota: pizza ieri sera", None, None]
+    assert all("72,0 kg" in t["text"] for t in tips) and "pizza ieri sera" in tips[2]["text"]
+    assert "pizza" not in tips[1]["text"] and "Con nota" not in tips[0]["text"]  # the mark is not a value
+    # a chart that passes no note keeps its tooltip as it was
+    assert out["otherTips"] and out["otherTips"][0]["text"] and out["otherTips"][0]["note"] is None
+    # the mark: a dark core on the three noted days, on top of their points
+    assert out["bodyMarks"] == 3
+
+    # this morning's weigh-in well off the last mornings and without a note: one line on the card, from the object
+    # the packs' summary really produces
+    _write_log(paths, [*[_row(TODAY - timedelta(days=i), 72.0) for i in range(1, 6)], _row(TODAY, 72.9, "07:05")])
+    d = build.payload(full, paths, settings, clock=clock)
+    assert d["body"]["summary"]["unexplained"] == {"date": TODAY.isoformat(), "time": "07:05", "weight_kg": 72.9,
+                                                   "ref_kg": 72.0, "delta_kg": 0.9, "pct": 1.2}
+    out = _run_page(build.render(d), tmp_path)
+    assert ("La pesata di stamattina (07:05) è 0,90 kg sopra le ultime pesate del mattino (+1,2%, mediana 72,00 kg) e "
+            "non ha una nota.") in out["body"] and "dillo al coach" in out["body"]
+    _write_log(paths, [*[_row(TODAY - timedelta(days=i), 72.0) for i in range(1, 6)], _row(TODAY, 71.1, "07:05")])
+    out = _run_page(build.render(build.payload(full, paths, settings, clock=clock)), tmp_path)
+    assert "0,90 kg sotto le ultime pesate del mattino (−1,2%, mediana 72,00 kg)" in out["body"]

@@ -50,6 +50,7 @@ NUMBERS: dict[str, tuple[float, float, int]] = {
     "bmr_kcal": (500, 5000, 0), "heart_rate_bpm": (25, 220, 0),
 }
 MEASURES = tuple(NUMBERS)
+WATER_KG_KEY = "water_kg"  # input only (chat, CLI): converted to water_pct like the export's hydration, never stored
 SOURCES = ("withings", "withings-export", "manual", "garmin")
 MAX_NOTE_CHARS = 120
 # Replacing the log on Windows fails while anything else holds it open (another process reading it, an antivirus,
@@ -307,6 +308,30 @@ def _note(value: Any, *, truncate: bool = False) -> str | None:
     return s or None
 
 
+def water_pct_from_kg(water_kg: float, weight_kg: float) -> float:
+    """Body water in kg (as the scale's account and Withings' export show it) as a percentage of the weight, not yet
+    rounded: ``make_row`` rounds it, so a weigh-in typed from the chat and the same one in the export agree."""
+    return water_kg / weight_kg * 100
+
+
+def _water_pct_from_input(raw: Any, weight: float, water_pct: Any) -> float:
+    """The ``water_kg`` input key of ``make_row`` converted to ``water_pct``; every refusal names ``water_kg``."""
+    if water_pct is not None and str(water_pct).strip():
+        raise BodyError(WATER_KG_KEY, "and water_pct are the same measure: send only one of them")
+    try:
+        kg = float(str(raw).strip().replace(",", "."))
+    except ValueError:
+        raise BodyError(WATER_KG_KEY, f"must be a number, got {raw!r}") from None
+    if not 0 < kg < weight:  # also refuses NaN
+        raise BodyError(WATER_KG_KEY, f"{kg:g} must be more than 0 and less than the weight ({weight:g} kg)")
+    pct = water_pct_from_kg(kg, weight)
+    lo, hi, _ = NUMBERS["water_pct"]
+    if not lo <= pct <= hi:
+        raise BodyError(WATER_KG_KEY, f"{kg:g} kg of {weight:g} kg is {pct:.1f} %, outside the accepted water range "
+                                      f"{lo:g}-{hi:g} %")
+    return pct
+
+
 def make_row(values: Mapping[str, Any], today: dt.date | None = None, *, default_source: str = "manual",
              extra: Mapping[str, str] | None = None, allow_unknown: bool = False,
              truncate_note: bool = False) -> BodyRow:
@@ -315,14 +340,19 @@ def make_row(values: Mapping[str, Any], today: dt.date | None = None, *, default
     (the loader passes them in ``extra`` instead). ``truncate_note`` cuts a long note instead of refusing it."""
     if not allow_unknown:
         for k in values:
-            if k not in COLUMNS:
-                raise BodyError(str(k), "unknown column")
+            if k not in COLUMNS and k != WATER_KG_KEY:
+                lean = any(w in str(k).lower() for w in ("lean", "fat_free", "fat-free", "fatfree"))
+                raise BodyError(str(k), "is derived from the fat mass and must not be sent" if lean
+                                else "unknown column")
     d = parse_date(values.get("date"))
     if today is not None and d > today:
         raise BodyError("date", "must not be in the future")
     weight = parse_number("weight_kg", values.get("weight_kg"))
     if weight is None:
         raise BodyError("weight_kg", "is required")
+    water_kg = values.get(WATER_KG_KEY)
+    if water_kg is not None and str(water_kg).strip():
+        values = {**values, "water_pct": _water_pct_from_input(water_kg, weight, values.get("water_pct"))}
     source = str(values.get("source") or "").strip().lower() or default_source
     if source not in SOURCES:
         raise BodyError("source", f"must be one of {', '.join(SOURCES)}, got {source!r}")
@@ -989,7 +1019,7 @@ def _withings_rows(records: list[list[str]], start: int, cols: dict[str, int], t
                 except ValueError:
                     raise BodyError("hydration", f"must be a number, got {hydration!r}") from None
                 if weight:
-                    values["water_pct"] = h / weight * 100  # Withings gives water in kg, the log keeps a percentage
+                    values["water_pct"] = water_pct_from_kg(h, weight)  # Withings gives kg, the log keeps a percentage
             out.rows.append(make_row(values, today, truncate_note=True))
             length = len(" ".join(redact(note).split()))
             if length > MAX_NOTE_CHARS:

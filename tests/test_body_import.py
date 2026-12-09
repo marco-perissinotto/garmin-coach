@@ -105,6 +105,50 @@ def test_reimporting_adds_nothing_and_a_chat_reading_is_not_churned(paths: Paths
     assert res.counts()["unchanged"] == 1 and load_body_log(paths).rows[-1].source == "withings-export"
 
 
+def test_water_kg_is_converted_like_the_exports_hydration(paths: Paths, clock: FakeClock, tmp_path: Path) -> None:
+    row = make_row({"date": "2026-10-20", "weight_kg": 68.82, "water_kg": 40.76}, TODAY)
+    assert row.water_pct == 59.2 and not hasattr(row, "water_kg") and "water_kg" not in row.as_dict()
+    assert make_row({"date": "2026-10-20", "weight_kg": 68.82, "water_kg": "40,76"}, TODAY).water_pct == 59.2
+    # the same weigh-in typed from the chat and found again in the export: nothing to merge
+    chat = make_row({"date": "2026-10-21", "time": "07:31:24", "weight_kg": 70.4, "fat_mass_kg": 12.5,
+                     "bone_mass_kg": 2.9, "muscle_mass_kg": 53.1, "water_kg": 41.2, "source": "withings"}, TODAY)
+    add_rows(paths, [chat], clock())
+    exported = next(r for r in read_import(_write(tmp_path, "weight.csv", WITHINGS_IT), TODAY).rows
+                    if r.date == date(2026, 10, 21))
+    res = add_rows(paths, [exported], clock())
+    assert res.counts() == {"added": 0, "updated": 0, "unchanged": 1} and not res.written and not res.results[0].conflicts
+    assert load_body_log(paths).rows[0].water_pct == 58.5
+
+
+def test_water_kg_is_never_stored_and_body_add_takes_it(paths: Paths, clock: FakeClock) -> None:
+    res = runner.invoke(app_cli, ["body", "add", "2026-10-20", "68.82", "--water-kg", "40.76"])
+    assert res.exit_code == 0, res.output
+    header, line = _log(paths).read_text(encoding="utf-8").splitlines()[:2]
+    assert header == ",".join(body.COLUMNS) and "water_kg" not in header
+    assert dict(zip(header.split(","), line.split(","), strict=False))["water_pct"] == "59.2"
+    bad = runner.invoke(app_cli, ["body", "add", "2026-10-21", "70", "--water-kg", "5"])
+    assert bad.exit_code == 1 and "water_kg" in bad.output
+
+
+@pytest.mark.parametrize(("extra", "match"), [
+    ({"water_kg": 0}, "water_kg: 0 must be more than 0 and less than the weight"),
+    ({"water_kg": -3}, "water_kg: -3 must be more than 0"),
+    ({"water_kg": 70.0}, "water_kg: 70 must be more than 0 and less than the weight (70 kg)"),
+    ({"water_kg": 80}, "water_kg: 80 must be more than 0"),
+    ({"water_kg": "molta"}, "water_kg: must be a number, got 'molta'"),
+    ({"water_kg": float("nan")}, "water_kg: nan must be more than 0"),
+    ({"water_kg": 5}, "water_kg: 5 kg of 70 kg is 7.1 %, outside the accepted water range 20-85 %"),
+    ({"water_kg": 65}, "water_kg: 65 kg of 70 kg is 92.9 %, outside the accepted water range 20-85 %"),
+    ({"water_kg": 40, "water_pct": 57.1}, "water_kg: and water_pct are the same measure: send only one"),
+    ({"lean_mass_kg": 55}, "lean_mass_kg: is derived from the fat mass and must not be sent"),
+    ({"fat_free_mass": 55}, "fat_free_mass: is derived from the fat mass and must not be sent"),
+])
+def test_water_kg_and_lean_mass_are_refused(extra: dict[str, Any], match: str) -> None:
+    with pytest.raises(body.BodyError) as exc:
+        make_row({"date": "2026-10-20", "weight_kg": 70.0, **extra}, TODAY)
+    assert str(exc.value).startswith(match)
+
+
 def test_importing_a_conflict_copy_merges_by_union(paths: Paths, clock: FakeClock, tmp_path: Path) -> None:
     add_rows(paths, [_row("2026-10-01", 70.0), _row("2026-10-02", 70.2)], clock())
     copy = tmp_path / "body-log (1).csv"

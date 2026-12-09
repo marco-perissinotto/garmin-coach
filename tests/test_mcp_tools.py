@@ -580,6 +580,30 @@ def test_log_weigh_ins_is_all_or_nothing_and_names_every_bad_entry(svc: CoachSer
     assert _log_file(svc).read_bytes() == before
 
 
+def test_log_weigh_ins_takes_water_in_kg_and_stores_a_percentage(svc: CoachService) -> None:
+    entry = {"date": "2026-10-27", "time": "07:12", "weight_kg": 68.82, "water_kg": 40.76}
+    r = svc.log_weigh_ins([entry], source="withings")
+    assert _counts(r) == (1, 0, 0) and r["rows"][0]["water_pct"] == 59.2 and "water_kg" not in r["rows"][0]
+    lines = _log_file(svc).read_text(encoding="utf-8").splitlines()
+    assert lines[0] == ",".join(body_m.COLUMNS) and "water_kg" not in lines[0]  # the format did not change
+    before = _log_file(svc).read_bytes()
+    again = svc.log_weigh_ins([entry], source="withings")
+    assert _counts(again) == (0, 0, 1) and _log_file(svc).read_bytes() == before
+
+
+def test_log_weigh_ins_refuses_a_bad_water_kg_and_lean_mass_naming_the_field(svc: CoachService) -> None:
+    day = {"date": "2026-10-27", "weight_kg": 70.0}
+    entries = [{**day, "water_kg": 0}, {**day, "water_kg": 70}, {**day, "water_kg": 5}, {**day, "water_kg": 90},
+               {**day, "water_kg": "x"}, {**day, "water_kg": 40, "water_pct": 57.1}, {**day, "lean_mass_kg": 55},
+               {**day, "water_kg": 41}]  # the last one is valid, yet not written
+    r = svc.log_weigh_ins(entries)
+    assert [(x["index"], x["field"]) for x in r["invalid"]] == [(0, "water_kg"), (1, "water_kg"), (2, "water_kg"),
+                                                                (3, "water_kg"), (4, "water_kg"), (5, "water_kg"),
+                                                                (6, "lean_mass_kg")]
+    assert "send only one" in r["invalid"][5]["reason"] and "derived from the fat mass" in r["invalid"][6]["reason"]
+    assert not _log_file(svc).exists()
+
+
 @pytest.mark.parametrize(("entries", "source", "match"), [
     ([], "manual", "1 to 200 weigh-ins per call, got 0"),
     ([{"date": "2026-10-27", "weight_kg": 70.0}] * 201, "manual", "1 to 200 weigh-ins per call, got 201"),

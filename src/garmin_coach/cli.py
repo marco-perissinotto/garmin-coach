@@ -732,6 +732,7 @@ def body_add(
     muscle: Annotated[str | None, typer.Option("--muscle", help="Muscle mass, kg.")] = None,
     bone: Annotated[str | None, typer.Option("--bone", help="Bone mass, kg.")] = None,
     water: Annotated[str | None, typer.Option("--water-pct", help="Body water, % of the weight.")] = None,
+    water_kg: Annotated[str | None, typer.Option("--water-kg", help="Body water, kg (instead of --water-pct).")] = None,
     bmi: Annotated[str | None, typer.Option("--bmi", help="Body mass index.")] = None,
     visceral: Annotated[str | None, typer.Option("--visceral", help="Visceral fat index of the scale.")] = None,
     bmr: Annotated[str | None, typer.Option("--bmr", help="Basal metabolic rate, kcal/day.")] = None,
@@ -747,7 +748,8 @@ def body_add(
 
     a = _app()
     values = {"date": date_, "time": time_, "weight_kg": weight, "fat_pct": fat_pct, "fat_mass_kg": fat_mass,
-              "muscle_mass_kg": muscle, "bone_mass_kg": bone, "water_pct": water, "bmi": bmi, "visceral_fat": visceral,
+              "muscle_mass_kg": muscle, "bone_mass_kg": bone, "water_pct": water, "water_kg": water_kg,
+              "bmi": bmi, "visceral_fat": visceral,
               "bmr_kcal": bmr, "heart_rate_bpm": hr, "source": source, "note": note}
     now = a.clock()
     try:

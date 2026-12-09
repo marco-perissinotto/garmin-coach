@@ -626,9 +626,10 @@ ask") in the skill and in both branches of the instructions, and a separate test
 **D-103 FIT export to Garmin Connect is deferred, not built.** The design offered, as an optional last phase, `garmin-coach
 body export-fit`: FIT `weight` files generated from the log (one `weight_scale` message per weigh-in, with the
 `garmin_fit_sdk` encoder the tests already use), for the athlete to upload by hand on Garmin Connect's import page, so
-that the composition reaches Garmin too. It is not built (2026-12-09): the body log answers every use the coach has for
-the data, and Garmin Connect's import page has not been tried with a weight file (open question Q4: does it accept
-one, show the composition, take several messages in one file). The design stays in docs/BODY.md, section "Deferred: FIT
+that the composition reaches Garmin too. The owner decided at the close of Phase 7 (2026-12-09) not to build it. Nothing
+in garmin-coach needs it: the coach, the packs and the dashboard read the body log, not Garmin's weigh-ins. And Garmin
+Connect's import page has not been tried with a weight file (open question Q4: does it accept one, show the
+composition, take several messages in one file). The design stays in docs/BODY.md, section "Deferred: FIT
 export", with the field map and the warning about the five weight-only weigh-ins already in Garmin. Rule kept if it is
 ever built: garmin-coach **generates** the files and **never uploads** them (hard rule 2 unchanged; the Personal API is
 read-only and the unofficial login stays rejected, D-094), and Q4 is answered first, by hand, with one file.

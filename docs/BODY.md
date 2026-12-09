@@ -87,11 +87,11 @@ A weigh-in is identified by `(date, time)`, `time` possibly empty. The log is in
 call. Adding a row `n`:
 
 1. **Same key** (same date and time) → merge into the existing row.
-1b. **The same reading stored with or without seconds (migration rule)** → merge. `n` has seconds and a stored row of
-   the **same source** holds `HH:MM` of that same minute with the same weight (precision rule included), or the other
-   way round (`n` is `HH:MM`, the stored row has `HH:MM:SS` in that minute). The stored time **with seconds** is
-   kept; the row comes back `unchanged` when nothing else differs (a stored `HH:MM` gets the incoming time, reported
-   `updated` with `changes.time` only, once: the next replay is all `unchanged`). When several rows qualify, the
+1b. **The same reading stored with or without seconds (migration rule)** → merge. A stored row of the **same source**
+   is in the same minute and has the same weight (precision rule included), and exactly one of the two times has
+   seconds. The time with seconds is the one kept. A stored `HH:MM` takes the incoming `HH:MM:SS`: the row is
+   reported `updated` with `changes.time` only, once, and the next replay is all `unchanged`. A stored `HH:MM:SS`
+   stays as it is: an incoming `HH:MM` is `unchanged` when nothing else differs. When several rows qualify, the
    candidate order of rule 2 is used.
 2. **Same weigh-in under another key** → also a merge. The dates are equal, the weights differ by at most 0.05 kg, and
    either one of the two times is empty, or the two rows come from different sources and their times are at most 2
@@ -372,7 +372,7 @@ Deliberately not fixed; found by the reviews of Phase 7.
 - **A whole-number reading ("72") overwrites a more precise stored value** and takes the source (by design: a whole
   number is a correction, see Merge).
 - **Within one batch, a row matched by rule 1 can still absorb another row of the same batch through rule 2**: only
-  migration and rule-3 matches are protected.
+  migration and rule-2 matches are protected.
 - **An in-process reader can wait for the file lock** as long as a writer does (up to the lock timeout).
 - **Dates like `12/8/2026` are read day first.**
 - **`unexplained` is a prompt, not a detector** (docs/METRICS.md has the simulated rates); its threshold was never tuned

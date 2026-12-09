@@ -331,7 +331,12 @@ RULE_TOKENS = ("freshness", "history_loaded", "key_warning", "coaching_state", "
                "confirm what was recorded|confermami cosa hai registrato",
                # how the coach answers: the owner found it cold and terse (2026-12-09)
                "well-articulated|ben articolati", "never telegraphic|mai telegrafico",
-               "explain the reasoning|spiega il ragionamento", "did not ask|non te le ho chieste")
+               "explain the reasoning|spiega il ragionamento", "did not ask|non te le ho chieste",
+               # the "add a note later" rule and the recovery rule: each must be in every copy of the rules
+               "with the `note` and `source=\"manual\"`|con la `note` e `source=\"manual\"`",
+               "exactly what was written|esattamente cosa è stato scritto",
+               "puts the log back|rimette il registro",
+               "an `error` without `invalid`|un `error` senza `invalid`")
 
 
 @pytest.mark.parametrize("language", ["it", "en"])
@@ -341,7 +346,8 @@ def test_coach_instructions_mirror_the_skill(language: str) -> None:
 
     text = render.env().get_template("coach-instructions.md.j2").render(
         p=SimpleNamespace(athlete=SimpleNamespace(language=language)))
-    skill = SKILL.read_text(encoding="utf-8")
+    skill = " ".join(SKILL.read_text(encoding="utf-8").split())  # the skill wraps its lines
+    text = " ".join(text.split())
     tools = set(re.findall(r"\b(?:get|list|update|append|log|open)_[a-z_]+\(?", skill))
     tools = {t.rstrip("(") for t in tools} | {"refresh"}
     assert {"get_daily_brief", "update_coaching_state", "append_coach_note", "get_activity", "log_weigh_ins",

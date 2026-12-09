@@ -479,6 +479,9 @@ def test_metric_section_lookup() -> None:
     assert prompts_mod.metric_section("acwr", REPO / "docs" / "METRICS.md").startswith("### ACWR")
     assert prompts_mod.metric_section("Prontezza", REPO / "docs" / "METRICS.md").startswith("### Readiness")
     assert prompts_mod.metric_section("nonsense", REPO / "docs" / "METRICS.md") is None
+    for name in ("peso", "composizione", "weight"):
+        assert (prompts_mod.metric_section(name, REPO / "docs" / "METRICS.md") or "").startswith(
+            "### Weight and body composition"), name
 
 
 def test_server_boots_fast_with_empty_cache_and_no_key(tmp_path: Path) -> None:
@@ -856,3 +859,5 @@ def test_knowledge_resource_never_raises_on_a_file_that_is_not_utf8(svc: CoachSe
     assert svc.knowledge_text("body-log") == "date,weight_kg,note\n2026-10-20,70,caffè\n"
     f.write_bytes(b"date,weight_kg,note\n2026-10-20,70,\x81\xc3\n")
     assert svc.knowledge_text("body-log").startswith("date,weight_kg,note\n2026-10-20,70,")
+    f.write_bytes(b"\xef\xbb\xbfdate,weight_kg,note\r\n2026-10-20,70,x\r\n")  # UTF-8 with a BOM (Excel)
+    assert svc.knowledge_text("body-log") == "date,weight_kg,note\n2026-10-20,70,x\n"

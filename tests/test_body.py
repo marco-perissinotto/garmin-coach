@@ -585,3 +585,109 @@ def test_replay_of_a_ten_year_import_is_fast(paths: Paths, clock: FakeClock) -> 
     assert _add(paths, clock, *rows).counts()["unchanged"] == 4000
     t2 = _time.perf_counter()
     assert t1 - t0 < 3.0 and t2 - t1 < 3.0  # were 10 s and 18 s with a scan of the log per row
+
+
+# -- 6. merge rules: mirror of the migration, one batch, precision boundary, candidate order, fill-only -----------------
+@pytest.mark.parametrize("source", ["manual", "withings", "withings-export"])
+def test_a_reading_without_seconds_is_the_stored_reading_with_seconds(paths: Paths, clock: FakeClock,
+                                                                       source: str) -> None:
+    """Mirror of the migration rule: stored `07:00:30`, incoming `07:00` of the same source and weight."""
+    _add(paths, clock, _row(time="07:00:30", weight_kg=72.4, source=source))
+    before = _file(paths).read_bytes()
+    res = _add(paths, clock, _row(time="07:00", weight_kg=72.4, source=source))
+    assert res.counts() == {"added": 0, "updated": 0, "unchanged": 1} and not res.written
+    assert [(r.time, r.weight_kg) for r in load_body_log(paths).rows] == [("07:00:30", 72.4)]
+    assert _file(paths).read_bytes() == before
+
+
+def test_the_mirror_migration_picks_the_closest_candidate(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row(time="07:00:50", weight_kg="72.43", source="withings-export"),
+         _row(time="07:00:10", weight_kg="72.40", source="withings-export"))
+    res = _add(paths, clock, _row(time="07:00", weight_kg="72.4", source="withings-export")).results[0]
+    assert res.status == "unchanged" and res.row.time == "07:00:10"  # the exact weight, as everywhere else
+    assert len(load_body_log(paths).rows) == 2
+
+
+def test_one_batch_never_folds_two_readings_into_one_row(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row(time="07:00", weight_kg=72.4, source="withings"))
+    batch = [_row(time="07:00:05", weight_kg="72.4", source="withings-export"),
+             _row(time="07:00:50", weight_kg="72.43", fat_mass_kg="10.2", source="withings-export")]
+    res = _add(paths, clock, *batch)
+    assert [r.status for r in res.results] == ["updated", "added"]
+    assert [(r.time, r.weight_kg, r.fat_mass_kg, r.source) for r in load_body_log(paths).rows] == [
+        ("07:00:05", 72.4, None, "withings"), ("07:00:50", 72.43, 10.2, "withings-export")]
+    before = _file(paths).read_bytes()
+    replay = _add(paths, clock, *batch)  # the same batch again: nothing merges back, nothing is written
+    assert replay.counts() == {"added": 0, "updated": 0, "unchanged": 2} and not replay.written
+    assert _file(paths).read_bytes() == before
+
+
+def test_a_stored_row_matched_in_a_batch_still_takes_the_same_time_again(paths: Paths, clock: FakeClock) -> None:
+    """Two incoming rows with the very same time are one reading: both may merge into the same stored row."""
+    _add(paths, clock, _row(time="07:00", weight_kg=72.4, source="withings"))
+    pair = [_row(time="07:00:05", weight_kg="72.4", source="withings-export"),
+            _row(time="07:00:05", weight_kg="72.4", fat_mass_kg="10.2", source="withings-export")]
+    _add(paths, clock, *pair)
+    assert [(r.time, r.fat_mass_kg) for r in load_body_log(paths).rows] == [("07:00:05", 10.2)]
+
+
+def test_precision_rule_accepts_only_the_correct_rounding(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row(time="07:00", weight_kg="72.45", source="withings-export"))
+    res = _add(paths, clock, _row(time="07:00", weight_kg="72.5", source="withings-export")).results[0]
+    assert res.status == "unchanged"  # 72.45 read with one decimal is 72.5 (half away from zero)
+    res = _add(paths, clock, _row(time="07:00", weight_kg="72.4", source="withings-export")).results[0]
+    assert res.status == "updated" and res.changes == {"weight_kg": [72.45, 72.4]}  # a correction, not a rounding
+
+
+def test_precision_rule_in_the_reverse_order(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row(time="07:00", weight_kg="72.5", source="withings-export"))
+    res = _add(paths, clock, _row(time="07:00", weight_kg="72.45", source="withings-export")).results[0]
+    assert res.status == "updated" and res.changes == {"weight_kg": [72.5, 72.45]}  # the more precise one corrects
+
+
+def test_rule_2_candidate_order() -> None:
+    def pick(stored: list[tuple[str | None, str]], time: str, weight: str) -> body.BodyRow | None:
+        rows = [_row(time=t, weight_kg=w, source="withings-export") for t, w in stored]
+        return body._find(rows, _row(time=time, weight_kg=weight, source="withings"))
+
+    # (a) the exact weight wins even when farther in time
+    a = pick([("07:02", "72.43"), ("07:01", "72.44"), ("07:00", "72.40")], "07:02:20", "72.40")
+    assert a is not None and a.time == "07:00"
+    # (b) equal time distance: the smaller weight difference
+    b = pick([("07:00", "72.44"), ("07:02", "72.42"), ("07:03", "72.41")], "07:01", "72.40")
+    assert b is not None and b.time == "07:02"
+    # (c) a row without a time ranks after every timed one, even first in the file
+    c = pick([(None, "72.41"), ("07:03", "72.42"), ("07:02", "72.43")], "07:01", "72.40")
+    assert c is not None and c.time == "07:02"
+
+
+def test_the_migration_rule_needs_the_same_source(paths: Paths, clock: FakeClock) -> None:
+    """Other source: rule 2 decides (exact weight first), so the 07:01 row is taken, not the same-minute 07:00 one."""
+    _add(paths, clock, _row(time="07:00", weight_kg="72.44", source="withings-export"),
+         _row(time="07:01", weight_kg="72.40", source="withings-export"))
+    res = _add(paths, clock, _row(time="07:00:10", weight_kg="72.4", source="withings")).results[0]
+    assert res.status == "updated" and res.changes == {"time": ["07:01", "07:00:10"]}
+    assert [(r.time, r.weight_kg) for r in load_body_log(paths).rows] == [("07:00", 72.44), ("07:00:10", 72.4)]
+
+
+def test_fill_only_keeps_the_stored_source_time_and_extra_values(paths: Paths, clock: FakeClock) -> None:
+    _file(paths).write_text(f"{HEADER},colour\n2026-10-20,07:05,72.4,,,,,,,,,,withings,,red\n", encoding="utf-8")
+    # a copy row of another source, two minutes earlier, fills a value: the source and the time stay
+    copy = make_row({"date": "2026-10-20", "time": "07:03", "weight_kg": 72.4, "fat_pct": 12.1, "source": "manual"})
+    res = add_rows(paths, [copy], clock(), fill_only=True).results[0]
+    assert res.status == "updated" and res.changes == {"fat_pct": [None, 12.1]} and res.conflicts == {}
+    assert (res.row.time, res.row.source) == ("07:05", "withings")
+    # a stored value of an unknown column is kept, the copy's value is listed
+    other = make_row({"date": "2026-10-20", "time": "07:05", "weight_kg": 72.4}, extra={"colour": "blue"})
+    res = add_rows(paths, [other], clock(), fill_only=True).results[0]
+    assert res.status == "unchanged" and res.conflicts == {"colour": ["red", "blue"]}
+    assert load_body_log(paths).rows[0].extra == {"colour": "red"}
+
+
+@pytest.mark.parametrize("text", ["1,234.5", "1.234,5", "1,234,5"])
+def test_a_thousands_separator_is_not_read_as_a_decimal_comma(text: str) -> None:
+    with pytest.raises(BodyError, match="weight_kg: must be a number"):
+        body.parse_number("weight_kg", text)
+    with pytest.raises(BodyError, match="must be a number"):
+        _row(weight_kg=text)
+    assert body.parse_number("weight_kg", "72,4") == 72.4  # a lone decimal comma is still accepted

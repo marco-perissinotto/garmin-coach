@@ -30,6 +30,7 @@ import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -489,9 +490,13 @@ def dump(log: BodyLog) -> str:
 
 # -- merge --------------------------------------------------------------------------------------------------------
 def _agrees(old: float, new: float, given: int | None, nd: int) -> bool:
-    """``new`` is ``old`` read with fewer decimals (72.4 for a stored 72.43): not a correction. Whole numbers are
-    never taken as a rounding."""
-    return given is not None and 1 <= given < nd and abs(old - new) <= 0.5 * 10 ** -given + 1e-9
+    """``new`` is ``old`` read with fewer decimals (72.4 for a stored 72.43): not a correction. Only the correct
+    rounding counts (half away from zero, on the shortest decimal form: a stored 72.45 is 72.5, not 72.4). Whole
+    numbers are never taken as a rounding."""
+    if given is None or not 1 <= given < nd:
+        return False
+    rounded = Decimal(repr(float(old))).quantize(Decimal(1).scaleb(-given), rounding=ROUND_HALF_UP)
+    return abs(float(rounded) - new) < 1e-9
 
 
 def _same_value(stored: BodyRow, n: BodyRow, name: str) -> bool:
@@ -519,23 +524,33 @@ def _seconds_apart(a: BodyRow, n: BodyRow) -> int:
     return abs(time_seconds(a.time) - time_seconds(n.time))
 
 
-def _find(day_rows: Sequence[BodyRow], n: BodyRow) -> BodyRow | None:
-    """The stored row ``n`` is a reading of, or None: same key; else the same reading stored before the log kept
-    seconds (same source, ``HH:MM`` of the same minute, same weight: it gains its seconds); else the closest rule-2
-    candidate (exact weight first, then the nearest time, then the nearest weight)."""
+def _find(day_rows: Sequence[BodyRow], n: BodyRow, claimed: Mapping[int, str | None] | None = None,
+          ) -> BodyRow | None:
+    """The stored row ``n`` is a reading of, or None: same key; else the same reading stored with or without seconds
+    (same source, same minute, same weight: ``HH:MM`` gains its seconds, ``HH:MM:SS`` is kept); else the closest
+    rule-2 candidate (exact weight first, then the nearest time, then the nearest weight). ``claimed`` maps a stored
+    row (by ``id``) matched earlier in the same batch, through the migration rule or rule 2, to the time of the
+    incoming row that matched it: another incoming row with a different time is a different weigh-in, not a
+    candidate for that row."""
     for r in day_rows:
         if r.key == n.key:
             return r
-    if n.time and _has_seconds(n.time):
-        for r in day_rows:
-            if (r.source == n.source and r.time and not _has_seconds(r.time) and r.time == n.time[:5]
-                    and _same_value(r, n, "weight_kg")):
-                return r
-    candidates = [r for r in day_rows if _same_weigh_in(r, n)]
-    if not candidates:
-        return None
-    return min(candidates, key=lambda r: (abs(r.weight_kg - n.weight_kg) > 1e-9, _seconds_apart(r, n),
-                                          abs(r.weight_kg - n.weight_kg)))
+
+    def free(r: BodyRow) -> bool:
+        taken = claimed.get(id(r)) if claimed else None
+        return not (taken and n.time and taken != n.time)
+
+    def order(r: BodyRow) -> tuple[bool, int, float]:
+        return (abs(r.weight_kg - n.weight_kg) > 1e-9, _seconds_apart(r, n), abs(r.weight_kg - n.weight_kg))
+
+    if n.time:
+        same_minute = [r for r in day_rows if r.source == n.source and r.time and free(r)
+                       and _has_seconds(n.time) != _has_seconds(r.time)
+                       and (r.time == n.time[:5] or r.time[:5] == n.time) and _same_value(r, n, "weight_kg")]
+        if same_minute:
+            return min(same_minute, key=order)
+    candidates = [r for r in day_rows if free(r) and _same_weigh_in(r, n)]
+    return min(candidates, key=order) if candidates else None
 
 
 def _new_time(stored: str | None, new: str | None) -> tuple[str | None, bool]:
@@ -601,12 +616,15 @@ def _index(log: BodyLog) -> dict[dt.date, list[BodyRow]]:
     return by_day
 
 
-def _merge_one(log: BodyLog, index: dict[dt.date, list[BodyRow]], n: BodyRow, fill_only: bool) -> RowResult:
+def _merge_one(log: BodyLog, index: dict[dt.date, list[BodyRow]], n: BodyRow, fill_only: bool,
+               claimed: dict[int, str | None] | None = None) -> RowResult:
     for k in n.extra:
         if k not in log.extra_columns:
             log.extra_columns.append(k)
     day_rows = index.setdefault(n.date, [])
-    match = _find(day_rows, n)
+    match = _find(day_rows, n, claimed)
+    if match is not None and claimed is not None and match.key != n.key:
+        claimed[id(match)] = n.time
     if match is None:
         row = replace(n, extra=dict(n.extra), decimals={})
         log.rows.append(row)
@@ -791,7 +809,8 @@ def add_rows(paths: Paths, rows: Sequence[BodyRow] | Iterable[BodyRow], now: dt.
         log = _load_for_write(paths, today)
         index = _index(log)
         present = set(index) if only_missing_days else set()
-        results = [RowResult("unchanged", r) if r.date in present else _merge_one(log, index, r, fill_only)
+        claimed: dict[int, str | None] = {}  # stored rows matched by a row of this batch (not by rule 1)
+        results = [RowResult("unchanged", r) if r.date in present else _merge_one(log, index, r, fill_only, claimed)
                    for r in rows]
         log.rows.sort(key=_sort_key)
         recode = log.encoding != "utf-8"

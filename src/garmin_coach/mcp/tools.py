@@ -137,10 +137,10 @@ def _r(v: float | None, nd: int = 1) -> float | None:
 
 
 def _decode_verbatim(raw: bytes) -> str:
-    """A profile file as text, never raising: UTF-8, else Windows-1252 (Excel's plain CSV), else UTF-8 with the
-    undecodable bytes replaced. Line endings become LF, as text-mode reading did."""
+    """A profile file as text, never raising: UTF-8 (a BOM is dropped), else Windows-1252 (Excel's plain CSV), else
+    UTF-8 with the undecodable bytes replaced. Line endings become LF, as text-mode reading did."""
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         try:
             text = raw.decode("cp1252")

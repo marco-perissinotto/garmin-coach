@@ -192,6 +192,7 @@ garmin-coach/
 │   ├── history.example.md      # template for the athlete's narrative history (§11.2)
 │   ├── coach-notes.example.md  # template for coaching rules learned so far (§11.2)
 │   ├── coaching-state.example.yaml  # template for the short-term coaching state (§11.3)
+│   ├── body-log.example.csv    # template for the body log: weight and composition, one row per weigh-in (§11.4)
 │   └── settings.example.yaml
 ├── .mcp.json                   # project-scoped MCP registration for Claude Code (uses `uv run --project .`)
 ├── .claude/skills/coach/SKILL.md   # Claude Code skill: "/coach" → daily check-in workflow using the MCP tools
@@ -200,6 +201,7 @@ garmin-coach/
 ├── docs/
 │   ├── garmin-personal-api-openapi.json   # source of truth for fields (already provided)
 │   ├── PLAN.md                            # this file
+│   ├── BODY.md                            # the body log: format, merge, writing, imports (Phase 7)
 │   └── DECISIONS.md                       # ADR-style log the implementer appends to
 ├── src/garmin_coach/
 │   ├── __init__.py
@@ -208,6 +210,7 @@ garmin-coach/
 │   ├── settings.py             # paths (platformdirs), config loading, env overrides
 │   ├── secrets.py              # key resolution (official resolve_api_key) + redaction helpers
 │   ├── state.py                # coaching-state.yaml: schema, limits, load (never raises), atomic save (§11.3)
+│   ├── body.py                 # body-log.csv: row model, tolerant load, merge, locked atomic write, backups, imports, the weigh_ins accessor (docs/BODY.md)
 │   ├── garmin/
 │   │   ├── client.py           # thin wrapper around official client: retries, backoff, budget, chunking
 │   │   ├── endpoints.py        # the 26 endpoints as enum/dataclass with caps and tiers (from §3)
@@ -227,7 +230,8 @@ garmin-coach/
 │   │   ├── load.py             # daily load, ATL/CTL/TSB, ACWR, monotony/strain
 │   │   ├── recovery.py         # HRV vs baseline, RHR delta, sleep, Body Battery → readiness heuristic
 │   │   ├── fitness.py          # VO2max trend, threshold HR/pace, FTP, power curve bests
-│   │   └── events.py           # days-to-event, phase (base/build/peak/taper), weekly volume targets
+│   │   ├── events.py           # days-to-event, phase (base/build/peak/taper), weekly volume targets
+│   │   └── body.py             # weight trend, composition, the change split into fat and lean, flags (docs/METRICS.md)
 │   ├── context/
 │   │   ├── builder.py          # assembles ContextPack (pydantic) from store + metrics + yaml inputs
 │   │   ├── render_md.py        # Jinja2 templates → markdown packs
@@ -242,7 +246,9 @@ garmin-coach/
     ├── test_startup_jobs.py    # empty cache → backfill job; stale → refresh job; progress rows; resume; cancel
     ├── test_normalize_*.py
     ├── test_metrics_*.py
+    ├── test_body*.py           # the body log (read, merge, write, imports) and its metrics, packs and tools
     ├── test_context.py
+    ├── dom_stub.js             # runs the dashboard page's script against a stub DOM (used by test_dashboard.py)
     └── test_mcp_tools.py
 ```
 
@@ -259,7 +265,8 @@ garmin-coach/
 | SQLite DB | `<app data>/garmin.db` | same |
 | FIT archive (`fit.keep_files`, default on; summaries in the `activity_fit` table) | `<app data>/fit/<activityId>.zip` | same |
 | Context output | `<app data>/context/` | same |
-| User config (`athlete.yaml`, `events.yaml`, `settings.yaml`), knowledge (`history.md`, `coach-notes.md`) and `coaching-state.yaml` | `<app data>/config/`, or the folder set with `garmin-coach profile link <folder>` (a folder of a sync client, e.g. `G:\My Drive\garmin-coach`). It is the only thing that must be kept in sync between machines; the link is a one-line pointer file `<app data>/profile-path` (D-085..D-089) | same (e.g. `~/Library/CloudStorage/GoogleDrive-<account>/My Drive/garmin-coach`) |
+| User config (`athlete.yaml`, `events.yaml`, `settings.yaml`), knowledge (`history.md`, `coach-notes.md`), `coaching-state.yaml` and the body log `body-log.csv` | `<app data>/config/`, or the folder set with `garmin-coach profile link <folder>` (a folder of a sync client, e.g. `G:\My Drive\garmin-coach`). It is the only thing that must be kept in sync between machines; the link is a one-line pointer file `<app data>/profile-path` (D-085..D-089) | same (e.g. `~/Library/CloudStorage/GoogleDrive-<account>/My Drive/garmin-coach`) |
+| Body-log backups and lock (always local, never in the shared folder) | `<app data>/backups/body-log.bak-*.csv` (UTC names; the newest `body.backups` copies plus the last of each of the previous 30 days) and `<app data>/body-log.lock` (docs/BODY.md, Writing) | same |
 | Logs | `<app data>/logs/garmin-coach.log` (rotating, redacted) | same |
 
 `GARMIN_COACH_HOME` env var overrides the app data dir. **None of these paths are inside OneDrive/iCloud/Desktop/Documents**,
@@ -557,7 +564,8 @@ All formulas must be documented in `docs/METRICS.md` with the caveat that they a
 Rendered by `context build` into `<app data>/context/`; also served by MCP as resources. Keep each pack small
 (target ≤ 2–3k tokens for daily, ≤ 6k for weekly) so they fit in any chat.
 
-1. **`athlete.md`** — from `athlete.yaml` (manual): age, sex, height, weight (auto from DB), sports, max HR, LTHR, FTP,
+1. **`athlete.md`** — from `athlete.yaml` (manual): age, sex, height, weight (the trend weight of the body log with its date
+   and source, else Garmin's weigh-ins, else `athlete.yaml`'s own, D-097), sports, max HR, LTHR, FTP,
    HR zones (auto from API), injuries/constraints, weekly availability, coaching preferences, units, language of advice;
    followed verbatim by **`history.md`** (athletic history before Garmin, past races and results, injuries, what has
    worked and what has not) and **`coach-notes.md`** (coaching rules and agreements accumulated so far). These two files
@@ -569,11 +577,15 @@ Rendered by `context build` into `<app data>/context/`; also served by MCP as re
    RHR and delta, Body Battery at wake, stress yesterday, yesterday's activities (type, duration, load, TE, avg HR/power,
    pace), ATL/CTL/TSB/ACWR, readiness heuristic with reasons, one-line "flags" (e.g. "HRV below baseline 3 days", "ACWR 1.6"),
    and the current coaching state (reported symptoms, agreed plan, open decisions) with its age, flagged when older
-   than 7 days (§11.3; left out of briefs built for a past date).
+   than 7 days (§11.3; left out of briefs built for a past date), and the weight section «Peso e composizione» after
+   «Recupero» (last weigh-in and its note, trend, means, slope, W/kg, composition comparison; **≤ 180 tokens**, absent when
+   there is no weight; docs/BODY.md, D-101).
 4. **`last-7d.md`** and **`last-28d.md`** — tables: per-day load/sleep/HRV/RHR/BB; per-week totals by sport (time, km, load,
-   elevation); zone distribution; VO2max/threshold trend; weight trend.
+   elevation); zone distribution; VO2max/threshold trend; weekly means of weight, fat % and muscle mass (the last 4
+   weeks) with the trend and the 28-day composition comparison.
 5. **`activities-recent.md`** — last 10 activities, one row each, with the key numbers and split highlights.
-6. **`coach-instructions.md`** — a short, stable preamble (≤ 400 tokens) the owner pastes once as the instructions of a
+6. **`coach-instructions.md`** — a stable preamble (planned ≤ 400 tokens; **about 2 700 tokens as built**, limit 2 800,
+   D-090, D-101, D-102: it carries the coaching rules) the owner pastes once as the instructions of a
    Claude Project (or as `CLAUDE.md` in Claude Code): *always start by calling `get_daily_brief` and `get_athlete_profile`;
    use `get_events` for planning; readiness is heuristic; when `freshness.stale` or `history_loaded=false` say so; answer
    in `advice_language`*. It deliberately contains **no personal data**: everything personal is served by the MCP tools,
@@ -589,8 +601,9 @@ and, when applicable, `⚠ Served stale: <reason>` so the assistant can tell the
 
 - Framework: `mcp` Python SDK (`FastMCP`). Transport: stdio by default. Optional `--http` → streamable HTTP bound to `127.0.0.1` only,
   with a random bearer token printed at start (for a local reverse-proxy/tunnel scenario, Phase 6). Never `0.0.0.0`.
-- **Every tool and resource calls `ensure_fresh()` first** (§6.5) with the tiers listed in the table there, then reads
-  SQLite / the rendered packs. The MCP server is therefore the thing that keeps the cache alive: no scheduler is involved.
+- **Every data tool and resource calls `ensure_fresh()` first** (§6.5) with the tiers listed in the table there, then reads
+  SQLite / the rendered packs. Exceptions, which touch local files only: the write tools (`append_coach_note`,
+  `update_coaching_state`, `log_weigh_ins`) and `get_weight` when the body log is its source (D-097). The MCP server is therefore the thing that keeps the cache alive: no scheduler is involved.
   Garmin is called only through the freshness gate, never directly from a tool.
 - Every tool accepts an optional `max_age_minutes: int | None` (None = TTL defaults, `0` = force refresh of the tiers
   it needs) and every response embeds the `freshness` object so the model can say "data is 3 minutes old" or "served
@@ -614,7 +627,7 @@ and, when applicable, `⚠ Served stale: <reason>` so the assistant can tell the
 - On server start the §6.6 startup check runs **before** the first request is served; it never blocks the server, it only enqueues.
 - Resources: `garmin-coach://context/daily-brief`, `.../last-7d`, `.../last-28d`, `.../athlete`, `.../events`,
   `garmin-coach://knowledge/history`, `garmin-coach://knowledge/coach-notes`, `garmin-coach://knowledge/coaching-state`
-  (YAML), `garmin-coach://status`.
+  (YAML), `garmin-coach://knowledge/body-log` (the CSV), `garmin-coach://status`.
 - Prompts (these are the "skills" the owner will invoke from Claude): `daily_checkin` (brief + profile + events →
   today's session), `weekly_review` (last-7d + last-28d → what went well, what to change next week), `plan_week`
   (events + load + availability → next 7 days), `race_readiness(event)` (phase, taper, predicted form), `explain_metric(name)`.
@@ -714,6 +727,11 @@ fit:                             # FIT files, docs/FIT.md (replaces sync.downloa
   series_points: 48
 optional_endpoints: {nutrition: false, womens_health: false, hydration: true, spo2: true}
 context: {daily_token_budget: 3700, weekly_token_budget: 6000, recent_activities: 10, state_stale_days: 7}
+body:                            # the body log (§11.4, docs/BODY.md); an invalid value falls back to its default and is reported
+  morning_window: ["03:00", "12:00"]   # the day's representative weigh-in is the earliest in this window
+  outlier_pct: 3.0               # a weight this far from the recent median is left out of the trends and reported
+  backups: 20                    # newest copies of body-log.csv kept in <app data>/backups/ (plus one a day for 30 days)
+  max_entries_per_call: 200      # weigh-ins per log_weigh_ins call
 ```
 
 ### 11.2 Narrative knowledge (Markdown) and the one-time knowledge transfer
@@ -789,6 +807,15 @@ decisions:
   overwrite it (passing all three sections replaces it). Writing the state never invalidates the metrics: their
   fingerprint looks only at `athlete.yaml` and `events.yaml`.
 - `config/coaching-state.example.yaml` is the versioned template; `.gitignore` excludes the real file.
+
+### 11.4 Body log (`body-log.csv`)
+
+Weight and body composition, one row per weigh-in, in the profile folder next to the other personal files
+(D-094). Optional: no file means no body data, not a problem. It is filled by the coach (`log_weigh_ins`, §9), by
+`garmin-coach body add` or by an import (a copy of the log, Withings' export, the weigh-ins already in the Garmin
+cache), and may be edited by hand or in a spreadsheet. Columns, ranges, tolerant reading, merge rules, backups and the
+rest are in [BODY.md](BODY.md); formulas in [METRICS.md](METRICS.md). `config/body-log.example.csv` is the versioned
+template; `.gitignore` excludes the real file and its conflict copies.
 
 ---
 
@@ -872,12 +899,37 @@ decisions:
 ### Phase 7 — Body log (weight and body composition)
 The owner's weigh-ins come from a Withings scale whose free API is not available to this account, and the Personal
 API cannot write to Garmin. They are kept in `body-log.csv` in the profile folder, recorded from the chat or
-imported, and used by the packs, the tools and the dashboard. **In progress:** phases 7.0–7.4 done 2026-12-08
-(the log and its CLI, metrics and packs, `log_weigh_ins` and the coaching rules, the dashboard card with its
-findings; reference in [BODY.md](BODY.md) and [DASHBOARD.md](DASHBOARD.md), D-094…D-100) and 7.4b on 2026-12-09
-(notes on weigh-ins, D-101); the owner's live acceptance of 7.3, 7.4 and 7.4b, and 7.5 (optional FIT export) are
-open. Design and phases in
-[PLAN-BODY.md](PLAN-BODY.md), to be folded into BODY.md at the end.
+imported, and used by the packs, the tools and the dashboard. **Done 2026-12-09 (7.0–7.4b); reference
+[BODY.md](BODY.md) (log, merge, writing, imports, known limits), [METRICS.md](METRICS.md) and
+[DASHBOARD.md](DASHBOARD.md); decisions D-094…D-103. The owner's live acceptance is open; 7.5 (FIT export) is
+deferred (D-103).**
+
+Sub-phases, all done: 7.0 checks with the owner (Garmin's weight path, Withings' export); 7.1 the log (`body.py`:
+tolerant reading, merge, locked atomic write with backups, `body show|add|import|remove|restore`, `doctor` and
+`status`); 7.2 metrics and packs (`metrics/body.py`, the accessor, the brief section, the 28-day and athlete packs,
+`get_weight`, `get_daily_brief`, the knowledge resource); 7.3 `log_weigh_ins`, the coaching rules in the skill and in
+the instructions; 7.4 the dashboard card and its findings; 7.4b notes on weigh-ins. A final independent review of the
+whole phase (2026-12-09) and its fixes closed it; its findings are in the amendments of D-095, D-099, D-100 and D-101.
+
+**Acceptance still open, the owner's, live (on the Mac unless said):**
+1. «registra la pesata di stamattina» records today's weigh-in read from the Withings website.
+2. The same request again reports `unchanged`.
+3. «ricarica tutte le pesate» rebuilds a deleted log.
+4. On Windows, after the folder synced, `/coach` quotes the new weigh-in.
+5. The dashboard shows the weight card with the real log; without body data, no card and no error.
+6. A weigh-in recorded with «ieri sera pizza» shows the note in the next brief and on the chart.
+7. This morning's weigh-in about 1 kg (≥ 1.2 %) above the last mornings, without a note: the coach asks once, and the
+   answer lands on that row (`updated`, only `changes.note`, source unchanged).
+8. The tone of the coach's answers (D-102).
+
+**Phase 7.5 — FIT export to Garmin Connect: deferred** (D-103). The design stays in BODY.md, "Deferred: FIT export";
+it needs open question Q4 (does Garmin Connect's import page accept a weight FIT file) answered by hand first, and it
+only generates files, never uploads.
+
+**Code clean-up, a follow-up for later (no behaviour change):** the time helpers (`_minutes` and the like) duplicated
+between `body.py` and `metrics/body.py`; `MORNING_WINDOW` and `OUTLIER_PCT` duplicated between `metrics/body.py` and
+`BodySettings`; the page hard-codes "14 giorni" (`EXCLUDED_DAYS`); `metrics.body.trend()` is used only by tests;
+`_window`'s unused `offset` parameter; lines over 120 characters in the skill.
 
 ---
 

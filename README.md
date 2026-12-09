@@ -46,7 +46,7 @@ Tre idee alla base:
 | 4 | Secondo computer (Mac): profilo in una cartella condivisa, avviso di scadenza della chiave | fatta, prova sul Mac in corso |
 | 5a | File FIT: giri, ripetute, tempo nelle zone, dinamiche di corsa e pedalata, deriva cardiaca ([docs/FIT.md](docs/FIT.md)) | fatta, verifiche dal vivo in corso |
 | 6 | Dashboard locale: una pagina con forma, obiettivo, discipline, salute e cosa cambiare ([docs/DASHBOARD.md](docs/DASHBOARD.md)) | fatta |
-| 7 | Peso e composizione corporea: registro delle pesate in un file del profilo, metriche e pack, registrazione dalla chat, scheda nella dashboard ([docs/BODY.md](docs/BODY.md)) | fatta, prova dal vivo sul Mac in corso; export FIT (facoltativo) da fare |
+| 7 | Peso e composizione corporea: registro delle pesate in un file del profilo, metriche e pack, registrazione dalla chat, scheda nella dashboard ([docs/BODY.md](docs/BODY.md)) | fatta, prove dal vivo sul Mac in corso; export FIT verso Garmin Connect rimandato (D-103) |
 | 5 | Opzionale: idratazione e SpO2 nei pack. Scartati: nutrizione, flusso per ChatGPT, tunnel per usare il coach dal browser (D-092) | da fare |
 
 Il piano completo è in [docs/PLAN.md](docs/PLAN.md); le decisioni prese durante l'implementazione, con le
@@ -211,9 +211,20 @@ Withings e non scrive su Garmin: il registro si riempie in uno di questi modi.
 - **Ripetere è sicuro.** Una pesata già presente resta com'è; una che completa o corregge quella registrata la
   aggiorna, e il coach ti dice quale valore ha sostituito. Se anche una sola pesata di un gruppo non è valida (un
   peso fuori dai limiti, una data futura) non viene scritto nulla e il coach rilegge i numeri.
-- **Ricostruire il registro.** Se il file si perde o si rovina: `garmin-coach body restore` rimette l'ultima copia di
-  sicurezza (ne restano 20 in `<dati>/backups/`, una per ogni versione scritta); oppure reimporta l'export di
-  Withings; oppure chiedi al coach «ricarica tutte le pesate» e le rilegge dal sito.
+- **Ricostruire il registro e tornare indietro.** Ogni scrittura salva prima una copia di sicurezza in
+  `<dati>/backups/` (in locale, mai nella cartella condivisa): restano le ultime 20 (`body.backups`), più l'ultima di
+  ciascuno dei 30 giorni precedenti. `garmin-coach body restore` senza nome rimette lo stato prima dell'ultima scrittura
+  (la copia più recente diversa dal registro attuale) e, se serve, un secondo `restore` annulla il primo; `restore --list`
+  elenca le copie e `restore NOME` ne rimette una precisa. Anche `body remove` e `body import` stampano il comando per
+  annullarli. Se il file si perde: `restore`; oppure reimporta l'export di Withings; oppure chiedi al coach «ricarica
+  tutte le pesate» e le rilegge dal sito. Il coach non esegue mai `body remove` né `body restore`: se una registrazione
+  non fa quello che ti aspettavi, ti dice cosa ha scritto e che `restore` rimette a posto il registro.
+- **Importare una copia del registro** (una copia di conflitto del sincronizzatore, una copia di sicurezza, il file
+  dell'altro computer): `garmin-coach body import "body-log (1).csv"` aggiunge le pesate che mancano e completa i valori
+  vuoti, ma non tocca quelli già presenti: dove il file dice un'altra cosa lo elenca e tiene il registro com'è, così
+  una correzione fatta dopo non viene cancellata. Con `--overwrite` si applicano invece i valori del file (non vale per
+  l'export di Withings né per `--from-garmin`). Se hai tolto apposta una pesata, importando una copia vecchia
+  ricompare: l'output lo ricorda.
 - **Correggere.** Un numero letto da una pagina può essere sbagliato: il file si apre e si corregge con un editor o
   un foglio di calcolo, e `garmin-coach body remove DATA [ORA]` toglie una pesata. Le pesate lontane più del 3% dalla
   mediana recente restano nel registro ma sono escluse dalle medie e segnalate nel brief.
@@ -244,7 +255,7 @@ Withings e non scrive su Garmin: il registro si riempie in uno di questi modi.
 | `garmin-coach normalize --all` | Ricostruisce le tabelle dai dati grezzi salvati, senza contattare Garmin |
 | `garmin-coach status [--watch] [--json]` | Età della cache per livello, storico caricato?, lavoro in corso con avanzamento e stima di fine, quante attività hanno il FIT |
 | `garmin-coach jobs list \| show <id> \| cancel <id> \| prune` | Storico e controllo dei lavori di sincronizzazione |
-| `garmin-coach body show \| add \| import \| remove \| restore` | Il registro delle pesate (`body-log.csv`): mostrarlo, aggiungere una pesata, importare un file (l'export di Withings `weight.csv`, una copia del registro, oppure `--from-garmin` per le pesate già nella cache), togliere una pesata, rimettere una copia di sicurezza. Ripetere un import non crea doppioni; `--dry-run` mostra cosa cambierebbe |
+| `garmin-coach body show \| add \| import \| remove \| restore` | Il registro delle pesate (`body-log.csv`): mostrarlo, aggiungere una pesata, importare un file (l'export di Withings `weight.csv`, una copia del registro, che per default aggiunge e completa senza sovrascrivere, oppure `--from-garmin` per le pesate già nella cache), togliere una pesata (`remove DATA [ORA] [--all]`), rimettere una copia di sicurezza (`restore` annulla l'ultima scrittura). Ripetere un import non crea doppioni; `--dry-run` mostra cosa cambierebbe |
 | `garmin-coach profile show \| link <cartella> \| unlink` | Dove stanno i file personali; `link` li sposta in una cartella condivisa tra i tuoi computer, `unlink` torna a quelli locali ([Usare due computer](#usare-due-computer)) |
 | `garmin-coach context show [daily\|weekly\|events\|athlete\|recent\|instructions] [--offline]` | Stampa un pack pronto da incollare in una chat; senza `--offline` aggiorna prima i dati che servono |
 | `garmin-coach context build [--offline]` | Ricalcola le metriche e riscrive tutti i pack in `<dati>/context/` |

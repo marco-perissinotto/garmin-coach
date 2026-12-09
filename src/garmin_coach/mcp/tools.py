@@ -1,5 +1,5 @@
 """MCP tool logic (PLAN §9): every data tool passes through the freshness gate, then reads SQLite (``get_weight``
-skips the gate when the body log is its source: the log is a local file, docs/PLAN-BODY.md §6).
+skips the gate when the body log is its source: the log is a local file, docs/BODY.md "Where weight is shown").
 
 Tools run in worker threads (the SDK calls sync functions via ``anyio.to_thread``), so each call opens its own SQLite
 connection and builds its own gate; the refresh lock and the process-wide background guard keep refreshes single.
@@ -367,10 +367,10 @@ class CoachService:
     # -- body log (local file only, never touches Garmin nor Withings) ----------------------------------------------
     @_safe
     def log_weigh_ins(self, entries: list[dict[str, Any]], source: str = "manual") -> dict[str, Any]:
-        """Record weigh-ins in ``body-log.csv`` (docs/PLAN-BODY.md §7.1, D-099). All or nothing: when an entry is
-        not valid nothing is written and ``invalid`` lists every bad entry (index, field, reason). The answer is a
-        plain dict like the other write tools: no ``freshness``, and no key warning (a missing Garmin key must not
-        make a successful write look failed)."""
+        """Record weigh-ins in ``body-log.csv`` (docs/BODY.md "Recording from the chat", D-099). All or nothing: when an
+        entry is not valid nothing is written and ``invalid`` lists every bad entry (index, field, reason). The
+        answer is a plain dict like the other write tools: no ``freshness``, and no key warning (a missing Garmin
+        key must not make a successful write look failed)."""
         cap = self.app.settings.body.max_entries_per_call
         if source not in WEIGH_IN_SOURCES:
             raise InputError(f"source must be one of {', '.join(WEIGH_IN_SOURCES)}, got {source!r}")
@@ -798,8 +798,9 @@ class CoachService:
     @_safe
     def get_weight(self, start: str | None = None, end: str | None = None,
                    max_age_minutes: int | None = None) -> dict[str, Any]:
-        """Weigh-ins from the single accessor (docs/PLAN-BODY.md §6). With the body log as source there is no
-        freshness gate and no Garmin call; Garmin's weigh-ins (tiers E, C) are refreshed only when the log is empty."""
+        """Weigh-ins from the single accessor (docs/BODY.md "Where weight is shown"). With the body log as
+        source there is no freshness gate and no Garmin call; Garmin's weigh-ins (tiers E, C) are refreshed only
+        when the log is empty."""
         today = self._today()
         s, e = _range(start, end, today, MAX_WEEK_RANGE, 90)
         inputs = load_inputs(self.app.paths, today)

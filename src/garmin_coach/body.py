@@ -1,4 +1,4 @@
-"""The body log: weight and body-composition history in ``body-log.csv`` of the profile folder (docs/PLAN-BODY.md).
+"""The body log: weight and body-composition history in ``body-log.csv`` of the profile folder (docs/BODY.md).
 
 One row per weigh-in, shared between machines with the rest of the profile (D-085). It is filled by the coach
 (``log_weigh_ins``), the CLI (``garmin-coach body add``) or an import (a copy of the log, Withings' weight export,
@@ -9,7 +9,8 @@ through the connection they are given).
 Loading never raises: a missing file is an empty log with no problem; a row that cannot be read is skipped,
 reported, and written back on the next save under the same columns, so a save never deletes what a human typed.
 A file whose header lacks ``date`` or ``weight_kg``, or that cannot be decoded, is reported and never overwritten.
-Writing merges by weigh-in (§2.3), keeps a local backup and replaces the file atomically (§2.4).
+Writing merges by weigh-in (docs/BODY.md, "Merge"), keeps a local backup and replaces the file atomically
+("Writing").
 
 ``BodyRow.time`` is ``None`` (unknown), ``"HH:MM"`` or ``"HH:MM:SS"``: the seconds are kept exactly when the source
 gives them (Withings' export always does, ``:00`` included), so two readings of one source in the same minute are two
@@ -75,7 +76,7 @@ class BodyLogError(ValueError):
 
 
 class BodyError(BodyLogError):
-    """One weigh-in breaks a rule of §2.1: ``field`` names the column, ``reason`` says why."""
+    """One weigh-in breaks a rule of "Format" (docs/BODY.md): ``field`` names the column, ``reason`` says why."""
 
     def __init__(self, field_name: str, reason: str) -> None:
         super().__init__(f"{field_name}: {reason}")
@@ -102,7 +103,7 @@ class BodyRow:
     source: str = "manual"
     note: str | None = None
     extra: dict[str, str] = field(default_factory=dict)  # columns garmin-coach does not know, kept as text
-    # decimals of each measure as it was given ("72.4" -> 1): a less precise reading is not a correction (§2.3)
+    # decimals of each measure as it was given ("72.4" -> 1): a less precise reading is not a correction ("Merge")
     decimals: dict[str, int] = field(default_factory=dict, compare=False, repr=False)
 
     @property
@@ -256,7 +257,7 @@ def _minute(t: str) -> int:
 
 
 def parse_number(name: str, value: Any) -> float | None:
-    """A measure of §2.1: empty -> None; a decimal comma is accepted; out of range -> BodyError."""
+    """A measure of "Format" (docs/BODY.md): empty -> None; a decimal comma is accepted; out of range -> BodyError."""
     if value is None or isinstance(value, bool):
         if value is None:
             return None
@@ -507,10 +508,11 @@ def _same_value(stored: BodyRow, n: BodyRow, name: str) -> bool:
 
 
 def _same_weigh_in(a: BodyRow, n: BodyRow) -> bool:
-    """Rule 2 of §2.3: same day, weights within 0.05 kg, and either one time missing (a dictated weight) or the
-    times within 2 minutes (seconds ignored) **from two different sources**. Two timed readings of one source are
-    two weigh-ins: stepping on the scale twice in a row gives two rows in Withings' export (seen in the owner's
-    data), and only the same reading arriving by two paths (the chat and the export) can carry different times."""
+    """Rule 2 of "Merge" (docs/BODY.md): same day, weights within 0.05 kg, and either one time missing (a dictated
+    weight) or the times within 2 minutes (seconds ignored) **from two different sources**. Two timed readings of
+    one source are two weigh-ins: stepping on the scale twice in a row gives two rows in Withings' export (seen in
+    the owner's data), and only the same reading arriving by two paths (the chat and the export) can carry
+    different times."""
     if a.date != n.date or abs(a.weight_kg - n.weight_kg) > MERGE_WEIGHT_KG + 1e-9:
         return False
     if not a.time or not n.time:
@@ -635,7 +637,7 @@ def _merge_one(log: BodyLog, index: dict[dt.date, list[BodyRow]], n: BodyRow, fi
 
 
 def merge_into(log: BodyLog, n: BodyRow, *, fill_only: bool = False) -> RowResult:
-    """Add one weigh-in to ``log`` in memory (§2.3): same key, else the same weigh-in under another key, else new.
+    """Add one weigh-in to ``log`` in memory ("Merge"): same key, else the same weigh-in under another key, else new.
     ``add_rows`` indexes the log once for a whole batch instead."""
     res = _merge_one(log, _index(log), n, fill_only)
     log.rows.sort(key=_sort_key)
@@ -908,7 +910,7 @@ def summary(log: BodyLog, today: dt.date) -> dict[str, Any]:
     return out
 
 
-# -- imports (§3) -------------------------------------------------------------------------------------------------
+# -- imports ("Imports") ----------------------------------------------------------------------------------------
 @dataclass
 class ImportFile:
     kind: str  # "body-log" | "withings-export" | "garmin"
@@ -1082,16 +1084,16 @@ def from_garmin(conn: sqlite3.Connection, log: BodyLog, today: dt.date | None = 
     return out
 
 
-# -- the single accessor (§6) -------------------------------------------------------------------------------------
+# -- the single accessor (docs/BODY.md, "Where weight is shown") -----------------------------------------------
 SOURCE_LOG, SOURCE_GARMIN, SOURCE_ATHLETE = "body-log", "garmin", "athlete.yaml"
 
 
 def weigh_ins(conn: sqlite3.Connection, inputs: Inputs, start: dt.date | None = None, end: dt.date | None = None,
               ) -> tuple[list[BodyRow], str | None]:
-    """The weigh-ins every consumer reads, one source at a time (§1.2.5): the body log when it has a valid row
+    """The weigh-ins every consumer reads, one source at a time (D-097): the body log when it has a valid row
     (whatever the range), else Garmin's weigh-ins in the cache, else the weight of ``athlete.yaml`` (one row, given
     whatever the range; its day is ``weight_date``, else ``end``), else nothing. Rows oldest first; Garmin readings
-    that break the ranges of §2.1 are left out. Reads the local cache only: never a Garmin call.
+    that break the ranges of "Format" are left out. Reads the local cache only: never a Garmin call.
 
     A log without a valid row (missing, empty, unreadable, every row broken) is not a source: the next one is used,
     and the log's problems reach the owner through ``Inputs.problems`` (the brief) and ``get_weight``."""

@@ -524,7 +524,7 @@ def test_mcp_entry_point_writes_nothing_to_stdout_before_protocol(tmp_path: Path
     assert p.stdout.strip() == ""
 
 
-# -- body log: log_weigh_ins (local file only, docs/PLAN-BODY.md §7.1) -------------------------------------------
+# -- body log: log_weigh_ins (local file only, docs/BODY.md) -------------------------------------------
 BATCH = [{"date": "2026-10-27", "time": "07:12", "weight_kg": 70.4, "fat_pct": 15.5, "muscle_mass_kg": 55.2},
          {"date": "2026-10-20", "weight_kg": 71.0, "note": "dopo cena"}]  # newest first, as a website lists them
 

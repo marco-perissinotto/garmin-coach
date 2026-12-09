@@ -1,4 +1,4 @@
-"""The body log, phase 7.2 (docs/PLAN-BODY.md §5, §6): metrics, the single accessor, the packs and the tools.
+"""The body log, phase 7.2 (docs/METRICS.md, docs/BODY.md): metrics, the single accessor, the packs and the tools.
 Offline; every weigh-in here is synthetic."""
 
 from __future__ import annotations

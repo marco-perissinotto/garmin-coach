@@ -304,7 +304,7 @@ def _g(v: float) -> str:
 
 
 def _body(d: dict[str, Any], out: list[dict[str, Any]]) -> None:
-    """Weight and composition (docs/PLAN-BODY.md §8). The thresholds of the watch items are the brief's flags'."""
+    """Weight and composition (docs/DASHBOARD.md). The thresholds of the watch items are the brief's flags'."""
     b = d.get("body")
     if not b or b["source"] == body_log.SOURCE_ATHLETE:  # no weight, or one hand-written value: nothing to compare
         return

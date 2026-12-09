@@ -18,7 +18,7 @@ HOME_ENV_VAR = "GARMIN_COACH_HOME"
 CONFIG_FILES = ("athlete.yaml", "events.yaml")
 KNOWLEDGE_FILES = ("history.md", "coach-notes.md")
 STATE_FILE = "coaching-state.yaml"  # optional short-term coaching state (PLAN §11.3), not a required input
-BODY_LOG_FILE = "body-log.csv"  # optional weight and body-composition history (docs/PLAN-BODY.md)
+BODY_LOG_FILE = "body-log.csv"  # optional weight and body-composition history (docs/BODY.md)
 PROFILE_FILES = (*CONFIG_FILES, *KNOWLEDGE_FILES, STATE_FILE, BODY_LOG_FILE, "settings.yaml")  # shared by `profile link` (D-085)
 PROFILE_POINTER = "profile-path"  # one line in the app data dir: the folder that replaces <home>/config
 
@@ -192,7 +192,7 @@ def _number(v: Any, *, integer: bool, minimum: float, strict_min: bool = False) 
 
 
 class BodySettings(_Model):
-    """The body log (docs/PLAN-BODY.md). A value that cannot work (a window that is not two times, a negative
+    """The body log (docs/BODY.md). A value that cannot work (a window that is not two times, a negative
     percentage) is replaced by its default and reported in ``problems`` (Italian, for the brief's «File personali»
     flag and the dashboard's bar): the briefs and the page are still built, with the default."""
 

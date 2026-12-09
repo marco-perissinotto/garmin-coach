@@ -1,4 +1,4 @@
-"""The body log, phase 7.1b (docs/PLAN-BODY.md §3): imports (own format, Withings' export, the Garmin cache),
+"""The body log, phase 7.1b (docs/BODY.md "Imports"): imports (own format, Withings' export, the Garmin cache),
 remove, restore, the doctor check and the status block. Offline; every file here is synthetic."""
 
 from __future__ import annotations

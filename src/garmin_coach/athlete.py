@@ -1,5 +1,5 @@
 """The owner's manual inputs: athlete.yaml, events.yaml, history.md, coach-notes.md and the optional
-coaching-state.yaml (PLAN §11) and body-log.csv (docs/PLAN-BODY.md).
+coaching-state.yaml (PLAN §11) and body-log.csv (docs/BODY.md).
 
 Loading never raises: a missing or invalid file becomes an entry in ``Inputs.problems`` so packs and tools can say so.
 """

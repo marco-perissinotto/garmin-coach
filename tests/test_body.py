@@ -1,4 +1,4 @@
-"""The body log (body.py, docs/PLAN-BODY.md phase 7.1a): tolerant reading, validation, merge, atomic write,
+"""The body log (body.py, docs/BODY.md): tolerant reading, validation, merge, atomic write,
 backups, the shared profile folder and the CLI. Offline: nothing here contacts Garmin or Withings."""
 
 from __future__ import annotations
@@ -176,7 +176,7 @@ def test_values_are_rounded_and_redacted() -> None:
     assert r.note is not None and "abcdefghijklmnop" not in r.note
 
 
-# -- 4. merge (§2.3) --------------------------------------------------------------------------------------------------
+# -- 4. merge (docs/BODY.md "Merge") ----------------------------------------------------------------------------
 def test_same_key_completes_and_corrects_the_stored_row(paths: Paths, clock: FakeClock) -> None:
     _add(paths, clock, _row(time="07:12", weight_kg=74.2, source="withings"))
     res = _add(paths, clock, _row(time="07:12", weight_kg=72.4, fat_pct=12.1, source="withings")).results[0]

@@ -449,7 +449,7 @@ compares the current season with past editions of the same race at the same numb
 owner cannot get from Garmin Connect. Rebuilt after every sync only once the owner created it (`auto_update`), so a
 sync never writes a file nobody asked for. Not in the shared profile folder: it holds health data, like the database.
 
-## Phase 7: body log (2026-12-08, docs/PLAN-BODY.md)
+## Phase 7: body log (2026-12-08..09, docs/BODY.md)
 
 **D-094 Body data lives in a profile file, not in Withings, Garmin or the cache.** The owner weighs on a Withings Body
 Fit. Withings' free API is closed to accounts created after 2026-10-12 (the owner's dates from 2026-12-07) unless
@@ -470,6 +470,28 @@ one has no time, or when their times are within 2 minutes **and they come from d
 reading from the chat and from the export); two timed readings of one source stay two (stepping on the scale twice
 in a row, seen in the owner's export). Every version written is also copied to `<app data>/backups/` (20 kept), so
 the newest backup always equals the log and a deleted log can be restored.
+Amendment (2026-12-09, final review of Phase 7; the rules are in docs/BODY.md, Merge and Writing). (a) The `source`
+alone is not a change: the same weigh-in recorded from the chat and found again in the export stays `unchanged`; the
+source follows an incoming row only when a measure or an unknown column changes, and a change of the note or of the
+time alone keeps it (D-101). (b) `time` is `HH:MM` or `HH:MM:SS`, stored as the source gives it (the export's
+`07:31:00` stays so, the Garmin import writes seconds). A migration rule makes a reading stored with and without
+seconds one weigh-in, in both directions: same source, same minute, same weight; the time with seconds is kept and the
+replay is `unchanged`. (c) Among several candidates of the second rule the closest one merges (exact weight, then the
+nearest time, then the nearest weight), not the first found; inside one batch a stored row already matched through the
+migration rule or the second rule is not a candidate for another incoming row with a different time, so two weigh-ins
+of one import stay two. (d) Precision: a value given with fewer decimals is the same reading when it equals the stored
+value correctly rounded to those decimals (half away from zero); a whole number is a correction. Before, a less precise
+reading ("72.4" for a stored 72.43) overwrote the more precise one. (e) Importing a copy of the log is fill-only by
+default (new weigh-ins, empty values filled, a differing value kept and listed, the source never changed): importing a
+conflict copy used to overwrite later corrections; `--overwrite` restores the old behaviour. (f) `body restore` without
+a name puts back the newest copy that differs from the log, i.e. the state before the last write, and can itself be
+undone (it was a no-op that said "restored"). (g) Backup names are in UTC (`…-HHMMSSZ`, old local-time names are still
+read); beyond the newest `body.backups` copies the last copy of each of the previous 30 days is kept, so a bad write
+noticed a month later can still be undone. (h) A file saved by Excel as Windows-1252 «CSV» is read as such and saved
+as UTF-8 by the next write; before, the whole log was unreadable. (i) Seen once while running the suite on Windows:
+replacing the log failed with PermissionError under concurrent writers and readers of one process (something else had
+the file open for a moment, as an antivirus or the shared folder's sync client does); readers now wait on the same
+thread lock, and the atomic write retries the replace with exponential backoff for about 2 seconds before giving up.
 
 **D-096 No table, no migration; outside the metrics fingerprint.** Ten years of weigh-ins are under 4 000 rows, so the
 file is parsed on demand (`load_inputs`, once per pack) like `athlete.yaml`: there is no second copy to keep in step.
@@ -481,8 +503,11 @@ on demand, always read the current file.
 (whatever the requested range), else Garmin's weigh-ins, else the weight of `athlete.yaml`. No merging across
 sources: a Garmin weigh-in next to the log's would make two rows of one weigh-in, or a trend that jumps between two
 scales. With the log as source `get_weight` skips the freshness gate: no Garmin call for a local file.
+Amendment (2026-12-09): the first row written to the log makes it the source of every trend, so a Garmin weigh-in not
+yet in the log disappears from them. With Garmin as the source and an empty log the coach tells the athlete to run
+`garmin-coach body import --from-garmin` before the first weigh-in is recorded (docs/BODY.md, Filling it).
 
-**D-098 The outlier reference counts excluded days and only the last 14 days.** PLAN-BODY §5 compared each weight with
+**D-098 The outlier reference counts excluded days and only the last 14 days.** The first design compared each weight with
 the median of the previous 7 *accepted* days. Written that way, a real change of more than 3 % (back from a holiday,
 a cut for a race) would be excluded for good, since the reference would never move. The reference is the median of
 the previous 7 representative weights of the last 14 days, excluded ones included: one wrong reading cannot move a
@@ -494,15 +519,18 @@ file only like the other two. (a) One invalid entry writes nothing and the answe
 (index, field, reason): after a partial write the model would not know what to send again, while resending a whole
 batch is safe because the merge is idempotent. (b) `source` belongs to the call and is `manual` or `withings`; a
 `source` key inside an entry is refused, so a row cannot be labelled `garmin` or `withings-export` through
-the tool; only the importers and `body add --source` write those. (c) The answer departs from PLAN-BODY §7.1: `rows` carries each row's `status` and `changes`
+the tool; only the importers and `body add --source` write those. (c) The answer departs from the first design of the tool: `rows` carries each row's `status` and `changes`
 (column → [old, new]) with the updated rows first, because the cap of 20 must never drop a replaced value the coach
 has to read back; `rows_more` and a `note` say what is not listed. (d) "The last weigh-in" means the same
 everywhere, the newest row as recorded: `last_weigh_in` here, `body.last` in the brief, `body_log.last` in the
 status. The trends use something else, the accepted morning representative of each day, so the "old weigh-in" flag
 is raised on the last accepted day. (e) The answer is a plain dict, not `_reply`: found in review, a missing Garmin
 key added `error` to a write that had succeeded.
+Amendment (2026-12-09): no MCP tool deletes or restores, and the coach never runs `body remove` or `body restore`:
+when a write did not do what was expected it tells the athlete what was written and which command puts the log back
+(D-101 (g)). A reply with an `error` and no `invalid` (an unreadable log, a busy lock) is said as it is, not resent.
 
-**D-100 Dashboard weight card: watts per kilo at today's FTP, and what its findings leave out.** PLAN-BODY §8 asked
+**D-100 Dashboard weight card: watts per kilo at today's FTP, and what its findings leave out.** The first design asked
 for watts per kilo now, 28 days, 90 days and a year ago, and for a "strong" finding when it rose by 2 % over 90 days
 "with FTP unchanged or higher". `athlete.yaml` holds one FTP and the date it was set, no history, so the FTP of a
 past date is unknown. (a) Every column of the table divides **today's** FTP by that day's trend weight: the row shows
@@ -510,7 +538,8 @@ what the change in weight alone did to W/kg, and the card says so. (b) The findi
 empty or not inside the 90 days: an FTP set inside the window says nothing about the FTP before it, so "unchanged or
 higher" cannot be checked; an FTP without a date is taken as unchanged, which is an assumption. (c) No praise
 during a loss the page warns about, which would pull the other way: the W/kg strength is not raised while the "fast
-loss" or the "lean share" watch item is, and "less fat, lean mass stable" is not raised while "fast loss" is. (d) A
+loss" or the "lean share" watch item is, and "less fat, lean mass stable" is not raised while either is (amended
+2026-12-09: the fat-loss strength is never shown beside the lean item). (d) A
 column's weight is the trend as of that day and is empty when no weigh-in was accepted in the 10 days before it
 (`BODY_TREND_MAX_AGE_DAYS`, set to the flag's `OLD_WEIGH_IN_DAYS`): a trend that old is not that day's weight, so
 with a stale log "today" is empty too while the card still shows the last weigh-in and the trend with its date. One
@@ -525,6 +554,17 @@ like health and consistency. (h) From the independent review of 2026-12-08: a re
 explains a difference only when there is one (0.2 kg between hard and rest days); an excluded reading does not
 stretch the weight chart's axis; a lean share above 100 % of a loss (fat up, weight down) is said in words, in the
 brief's flag too; `tests/dom_stub.js` runs the page's script, which `node --check` never did.
+Amendment (2026-12-09, final review; formulas in docs/METRICS.md). (i) The weight change and its fat / lean split used
+to come from different weigh-ins, so the change and its split did not add up and the 28-day pack could say
+«103% massa magra». `change` now takes `fat_kg` and `lean_kg` from the 28-day means
+of the morning weigh-ins of the two composition windows, and `weight_kg` is their sum; it exists when |`weight_kg`| is
+at least 1.0 kg, and `fat_share` / `lean_share` only when both differences have the sign of the total. The lean warning
+(brief flag and dashboard item) is raised when the weight is down and `lean_share` is at least 0.40, or the weight is
+down with the fat mass up (no share is quoted, the two changes in kg are). (j) One rounding rule for every body number
+shown: half away from zero on the shortest decimal form (`context/fmt.half_up`, the Jinja filter `dec`, `n_it`, the
+page's `nf`), because the brief and the dashboard rounded the same value differently; 70.05 is now 70.1 everywhere and
+a zero carries no sign. (k) The packs and the page word «1 pesata» and the table of the 28-day pack has a `Giorni` column and
+a footnote on what a day's weight is.
 
 **D-101 Notes on weigh-ins: free text that explains, never excludes.** The owner weighed almost a kilo more the
 morning after a pizza and asked to keep the reason with the weigh-in, and perhaps whether he was clothed or had been
@@ -537,7 +577,7 @@ summary gains `unexplained`: this morning's weigh-in, without a note, unusually 
 (docs/METRICS.md). The fluid-swing flag needs two consecutive mornings 1.5 % apart and would have missed the owner's
 own case (+1.3 %). The brief shows it as a line of the body section and the coach asks, once in the conversation.
 (d) The answer is recorded with `log_weigh_ins`, sending back the `date`, `time` and `weight_kg` of `unexplained`
-exactly as they are plus `note`: the same key, so §2.3 rule 1 updates that row and no other. The one change to the
+exactly as they are plus `note`: the same key, so merge rule 1 (docs/BODY.md, Merge) updates that row and no other. The one change to the
 merge: when only the note changes, the stored `source` stays (a Withings reading explained in the chat is still a
 Withings reading); this holds for the importers too (an export that only adds its comment to a row recorded from the
 chat leaves the source). A note cannot be cleared from the chat. (e) Budgets: the brief's body section 180 tokens
@@ -557,12 +597,20 @@ question is about the morning one. (g) From the second round: days with a note a
 "usual" deviations (three noted pizzas in a month hid the fourth); the brief's line gives the difference and the
 median with two decimals so the numbers add up, and names the day instead of "this morning" (a past-date brief);
 the rule says that only weigh-ins of the body log carry a note (the tool description still invited one for a
-Garmin weigh-in), and what to do when the row does not come back as expected: other values changed → send the
-old values back; `added` → the athlete removes the row (the first wording sent `body remove` at a row whose
-values had merely changed, which would have deleted a real weigh-in). Seen once while running the suite on
-Windows: replacing the log failed with PermissionError under concurrent writers (something else had the file open
-for a moment, as an antivirus or the shared folder's sync client does); the atomic write now retries the replace a
-few times before giving up.
+Garmin weigh-in), and what to do when the row does not come back as expected. First wording: other values changed → send the
+old values back; `added` → the athlete removes the row (it sent `body remove` at a row whose values had merely
+changed, which would have deleted a real weigh-in). Corrected by the amendment below.
+Amendment (2026-12-09, final review). (h) "Send the old values back" was unsafe: the coach could overwrite a real
+weigh-in with a value it had misread. The rule now: if a note comes back with other values changed, or as an `added`
+row, the coach does not try to undo it; it tells the athlete what was written and that `garmin-coach body restore`
+puts the log back (it never runs it). Two rules were missing and are added: to add a note to a weigh-in already in the
+log the coach sends `date`, `time` and `weight_kg` exactly as `get_weight` (or `unexplained`) gives them, with the
+`note` and `source="manual"`; and the numbers of the weigh-in «senza nota» are shown as stored, the others by the one
+rounding rule of D-100 (j). The instructions' limit went from 2 500 to 2 800 tokens (Italian 2 690, English 2 557) for
+the new rules, which the mirror test now guards too (the note rule, "exactly what was written", "puts the log back",
+an error without `invalid`); the two limits on the length of a reply («tre o quattro righe» on the dashboard, «in una
+riga» for the confirmation of a weigh-in) are gone, as D-102 asks. (The retry of the replace on Windows, formerly
+here, is D-095 (i).)
 
 **D-102 The coach answers with complete, well-articulated messages.** The rules ended with "Rispondi in italiano, in
 modo diretto e concreto", the check-in prompt asked for the reason "in poche righe", and the owner found the coach
@@ -574,3 +622,13 @@ test guards the phrases of the style rule ("well-articulated", "never telegraphi
 ask") in the skill and in both branches of the instructions, and a separate test the same phrases in the MCP prompts
 (`answer`, both languages). The same preference applies to the rules themselves: the instructions' token limit
 (2 500) is raised when a rule needs it, and no rule is cut to fit (D-101 (e)).
+
+**D-103 FIT export to Garmin Connect is deferred, not built.** The design offered, as an optional last phase, `garmin-coach
+body export-fit`: FIT `weight` files generated from the log (one `weight_scale` message per weigh-in, with the
+`garmin_fit_sdk` encoder the tests already use), for the athlete to upload by hand on Garmin Connect's import page, so
+that the composition reaches Garmin too. It is not built (2026-12-09): the body log answers every use the coach has for
+the data, and Garmin Connect's import page has not been tried with a weight file (open question Q4: does it accept
+one, show the composition, take several messages in one file). The design stays in docs/BODY.md, section "Deferred: FIT
+export", with the field map and the warning about the five weight-only weigh-ins already in Garmin. Rule kept if it is
+ever built: garmin-coach **generates** the files and **never uploads** them (hard rule 2 unchanged; the Personal API is
+read-only and the unofficial login stays rejected, D-094), and Q4 is answered first, by hand, with one file.

@@ -305,10 +305,10 @@ RULE_TOKENS = ("freshness", "history_loaded", "key_warning", "coaching_state", "
                "include_series", "zones", "intervals", "laps", "dynamics", "decoupling_pct",
                "first_to_last_speed_pct", "first_to_last_hr", "fit_status", "no_file", "parse_error", "disabled",
                "skipped_type", "not_downloaded", 'scope="fit"', "history.md",
-               # body log (docs/PLAN-BODY.md §7.2): the brief block, the write tool's arguments and reply
+               # body log (docs/BODY.md "Recording from the chat"): the brief block, the write tool's arguments, reply
                "`body`", "`source`", 'source="withings"', '"manual"', "`updated`", "`changes`", "`invalid`",
                "`unchanged`", "last_weigh_in", "body_log.last", "athlete.yaml", "at most 200|al massimo 200",
-               # notes on weigh-ins (PLAN-BODY, phase 7.4b): what the brief flags and how the answer is recorded
+               # notes on weigh-ins (docs/BODY.md, D-101): what the brief flags and how the answer is recorded
                "`note`", "`unexplained`", "`date`", "`time`", "`weight_kg`", "`added`", "at most 120|al massimo 120",
                "once in the conversation|una volta nella conversazione", "usual conditions|condizioni abituali",
                "leave it|lascia stare",

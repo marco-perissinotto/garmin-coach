@@ -1,4 +1,4 @@
-"""Weight and body-composition metrics (docs/PLAN-BODY.md §5, formulas in docs/METRICS.md). Heuristics, not medical
+"""Weight and body-composition metrics (formulas in docs/METRICS.md, docs/BODY.md). Heuristics, not medical
 measures. Pure functions over the rows of one source (the body log, else Garmin's weigh-ins): no I/O."""
 
 from __future__ import annotations
@@ -256,7 +256,7 @@ def unexplained(accepted: Sequence[DayWeight], as_of: date) -> dict[str, Any] | 
     morning. Today only:
     tomorrow the athlete no longer remembers, and the question would come back in every conversation. ``date``,
     ``time`` and ``weight_kg`` are the stored row's, so sending them back with a note updates exactly that row
-    (PLAN-BODY §2.3 rule 1)."""
+    (docs/BODY.md "Merge", rule 1)."""
     if not accepted:
         return None
     last = len(accepted) - 1
@@ -325,8 +325,8 @@ def summarize(rows: Sequence[BodyRow], as_of: date, *, ftp: float | None = None,
 
 def flags(s: dict[str, Any], accepted: Sequence[DayWeight], as_of: date,
           outlier_pct: float = OUTLIER_PCT) -> list[str]:
-    """The flags of §5 (Italian, for the brief). The age of the last weigh-in is added by the caller, which knows
-    whether the source is a log the owner keeps."""
+    """The flags of docs/METRICS.md (Italian, for the brief). The age of the last weigh-in is added by the caller,
+    which knows whether the source is a log the owner keeps."""
     f: list[str] = []
     pct = s.get("slope_pct_week")
     if pct is not None:

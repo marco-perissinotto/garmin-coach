@@ -208,7 +208,7 @@ def _fit_checks(paths: Paths, settings: Settings, today: date) -> list[Check]:
 
 
 def _body_check(paths: Paths, today: date) -> Check:
-    """The optional body log (docs/PLAN-BODY.md): absent is fine, otherwise its size, dates and problems."""
+    """The optional body log (docs/BODY.md): absent is fine, otherwise its size, dates and problems."""
     log = load_body_log(paths, today)
     p = paths.config_dir / BODY_LOG_FILE
     if not log.exists:

@@ -52,7 +52,7 @@ class ContextPack(BaseModel):
     rhr: dict[str, Any] | None = None
     body_battery: dict[str, Any] | None = None
     stress_yesterday: dict[str, Any] | None = None
-    body: dict[str, Any] | None = None  # weight and composition (docs/PLAN-BODY.md §6); None = no weight at all
+    body: dict[str, Any] | None = None  # weight and composition (docs/BODY.md); None = no weight at all
     activities_today: list[dict[str, Any]] = Field(default_factory=list)
     activities_yesterday: list[dict[str, Any]] = Field(default_factory=list)
     load: dict[str, Any] | None = None
@@ -338,8 +338,8 @@ SOURCE_IT = {body_log.SOURCE_LOG: "registro delle pesate", body_log.SOURCE_GARMI
 
 
 def _body(pack: ContextPack, inputs: Inputs, conn: sqlite3.Connection, today: date, bs: BodySettings) -> list[str]:
-    """``pack.body`` and the weight of the profile line, from the single accessor (docs/PLAN-BODY.md §6), as of
-    ``today``. Returns the body flags."""
+    """``pack.body`` and the weight of the profile line, from the single accessor (docs/BODY.md, "Where weight is
+    shown"), as of ``today``. Returns the body flags."""
     rows, source = body_log.weigh_ins(conn, inputs, None, today)
     if source is None:
         return []

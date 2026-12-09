@@ -670,7 +670,7 @@ def profile_unlink() -> None:
         console.print(f"previous local versions kept as: {', '.join(res.backups)}", highlight=False)
 
 
-# -- body log (docs/PLAN-BODY.md): local file only, never contacts Garmin or Withings ------------------------------
+# -- body log (docs/BODY.md): local file only, never contacts Garmin or Withings ------------------------------
 _BODY_SHOW = (("time", "time", 8), ("weight_kg", "kg", 6), ("fat_pct", "fat%", 5), ("fat_mass_kg", "fat kg", 6),
               ("muscle_mass_kg", "muscle", 6), ("bone_mass_kg", "bone", 5), ("water_pct", "water%", 6),
               ("bmi", "bmi", 5), ("visceral_fat", "visc", 5), ("bmr_kcal", "bmr", 5), ("heart_rate_bpm", "hr", 4),

@@ -192,7 +192,7 @@ def test_inputs_without_events_or_history(paths: Paths, settings: Settings, conn
     assert load_inputs(paths).problems  # the page shows them
 
 
-# -- weight and body composition (docs/PLAN-BODY.md §8) ---------------------------------------------------------------
+# -- weight and body composition (docs/DASHBOARD.md) ---------------------------------------------------------------
 BODY_KEYS = ["weight_kg", "fat_pct", "fat_mass_kg", "fat_free_mass_kg", "muscle_mass_kg", "w_per_kg"]
 
 
@@ -621,7 +621,7 @@ def test_page_runs_without_a_weight_card(paths: Paths, settings: Settings, conn,
     assert "body" not in out["ids"] and "Nessuna pesata negli ultimi tre anni." in out["text"]
 
 
-# -- notes on weigh-ins (docs/PLAN-BODY.md, phase 7.4b) ---------------------------------------------------------------
+# -- notes on weigh-ins (docs/BODY.md, D-101) ---------------------------------------------------------------
 HOSTILE_NOTE = "</script><b>x & co"
 
 

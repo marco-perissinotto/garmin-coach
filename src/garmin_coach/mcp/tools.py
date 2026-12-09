@@ -49,7 +49,7 @@ log = logging.getLogger(__name__)
 MAX_PAYLOAD_CHARS = 60_000  # ~15k tokens: beyond this a tool answers with an error asking for a narrower request
 MAX_DAY_RANGE = 92  # get_range_summary(granularity=day), get_training_load
 MAX_WEEK_RANGE = 731  # get_range_summary(granularity=week), get_weight
-MAX_WEIGH_INS = 400  # get_weight: the newest ones when a range holds more
+WEIGHT_REPLY_MARGIN = 2_000  # get_weight: room left under MAX_PAYLOAD_CHARS for freshness and the key warning
 MAX_WEIGH_IN_ROWS = 20  # log_weigh_ins: rows listed in the answer, updated ones first
 WEIGH_IN_SOURCES = ("manual", "withings")  # log_weigh_ins: said by the athlete / read from the scale's account
 MAX_ACTIVITIES = 100
@@ -134,6 +134,42 @@ def _clean(d: dict[str, Any] | None, drop: tuple[str, ...] = ()) -> dict[str, An
 
 def _r(v: float | None, nd: int = 1) -> float | None:
     return None if v is None else round(v, nd)
+
+
+def _decode_verbatim(raw: bytes) -> str:
+    """A profile file as text, never raising: UTF-8, else Windows-1252 (Excel's plain CSV), else UTF-8 with the
+    undecodable bytes replaced. Line endings become LF, as text-mode reading did."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        try:
+            text = raw.decode("cp1252")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _fit_weigh_ins(out: dict[str, Any], listed: list[dict[str, Any]]) -> None:
+    """Trim ``out["weigh_ins"]`` to the newest weigh-ins that keep the answer under MAX_PAYLOAD_CHARS (less the
+    margin for freshness and warnings), and say so in ``note``."""
+    budget = MAX_PAYLOAD_CHARS - WEIGHT_REPLY_MARGIN
+
+    def size() -> int:
+        return len(json.dumps(out, default=str))
+
+    if size() <= budget:
+        return
+    out["note"] = f"{len(listed)} weigh-ins in this range: the newest {len(listed)} are listed"  # widest wording
+    lo, hi = 0, len(listed)
+    while lo < hi:  # the largest count of newest rows that fits
+        mid = (lo + hi + 1) // 2
+        out["weigh_ins"] = listed[-mid:]
+        if size() <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    out["weigh_ins"] = listed[-lo:] if lo else []
+    out["note"] = f"{len(listed)} weigh-ins in this range: the newest {lo} are listed"
 
 
 def _mean(values: list[float | None], nd: int = 1) -> float | None:
@@ -427,9 +463,12 @@ class CoachService:
         verbatim (no refresh)."""
         files = {"coaching-state": STATE_FILE, "body-log": BODY_LOG_FILE}
         path = self.app.paths.config_dir / files.get(name, f"{name}.md")
-        if not path.exists():
+        # the body log is read under its lock: a reader holding it open makes the writer's replace fail on Windows
+        raw = body_m.read_log_bytes(self.app.paths) if name == "body-log" else (
+            path.read_bytes() if path.exists() else None)
+        if raw is None:
             return f"_{path.name} not found in the garmin-coach config folder._\n"
-        return path.read_text(encoding="utf-8")
+        return _decode_verbatim(raw)
 
     # -- ranges ---------------------------------------------------------------------------------------------------
     def _range_tiers(self, conn: sqlite3.Connection, s: date, e: date) -> tuple[set[Tier], bool]:
@@ -778,10 +817,9 @@ class CoachService:
                                     else None, "source": source}
             return self._reply(fr, **out)
         rows = [r for r in history if s <= r.date <= e]
-        out["weigh_ins"] = [r.as_dict() for r in rows[-MAX_WEIGH_INS:]]
-        if len(rows) > MAX_WEIGH_INS:
-            out["note"] = f"{len(rows)} weigh-ins in this range: the newest {MAX_WEIGH_INS} are listed"
-        elif not rows:
+        listed = [r.as_dict() for r in rows]
+        out["weigh_ins"] = listed
+        if not rows:
             out["note"] = "no weigh-ins in this range" if source else "no weigh-ins at all"
         bs = self.app.settings.body
         summary = body_metrics.summarize(history, e, ftp=a.ftp, morning_window=bs.morning_window,
@@ -789,6 +827,9 @@ class CoachService:
         if summary is not None:
             summary.pop("weeks", None)
             out["summary"] = summary  # as of `end`, from the whole history (the trend needs what came before)
+        _fit_weigh_ins(out, listed)
+        if source == body_m.SOURCE_LOG:
+            return out  # a local file: no freshness, and a missing Garmin key is not an error here (D-099 (e))
         return self._reply(fr, **out)
 
     @_safe

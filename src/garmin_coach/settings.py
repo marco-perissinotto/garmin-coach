@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import yaml
 from platformdirs import user_data_dir
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 APP_NAME = "garmin-coach"
 HOME_ENV_VAR = "GARMIN_COACH_HOME"
@@ -176,13 +177,52 @@ class DashboardSettings(_Model):
     auto_update: bool = True  # rewrite the page after every refresh that stored new data, once it exists
 
 
+_HHMM = re.compile(r"([01]\d|2[0-3]):[0-5]\d")
+
+
+def _hhmm_window(v: Any) -> bool:
+    return (isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) and _HHMM.fullmatch(x) for x in v)
+            and v[0] < v[1])
+
+
+def _number(v: Any, *, integer: bool, minimum: float, strict_min: bool = False) -> bool:
+    if isinstance(v, bool) or not isinstance(v, int | float) or (integer and not float(v).is_integer()):
+        return False
+    return v > minimum if strict_min else v >= minimum
+
+
 class BodySettings(_Model):
-    """The body log (docs/PLAN-BODY.md)."""
+    """The body log (docs/PLAN-BODY.md). A value that cannot work (a window that is not two times, a negative
+    percentage) is replaced by its default and reported in ``problems`` (Italian, for the brief's «File personali»
+    flag and the dashboard's bar): the briefs and the page are still built, with the default."""
 
     morning_window: list[str] = Field(default_factory=lambda: ["03:00", "12:00"])  # the day's representative weigh-in
     outlier_pct: float = 3.0  # a weight this far from the recent median is left out of the trends and reported
     backups: int = 20  # local copies of body-log.csv kept in <app data>/backups/
     max_entries_per_call: int = 200  # weigh-ins per log_weigh_ins call
+    problems: list[str] = Field(default_factory=list, exclude=True)  # filled by the check below, never by the file
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data  # pydantic reports a block that is not a mapping
+        data = dict(data)
+        problems: list[str] = []
+        rules: tuple[tuple[str, Any, str], ...] = (
+            ("morning_window", _hhmm_window, 'due orari HH:MM tra virgolette, il primo prima del secondo, es. ["03:00", "12:00"]'),
+            ("outlier_pct", lambda v: _number(v, integer=False, minimum=0, strict_min=True), "un numero maggiore di 0"),
+            ("backups", lambda v: _number(v, integer=True, minimum=1), "un intero da 1 in su"),
+            ("max_entries_per_call", lambda v: _number(v, integer=True, minimum=1), "un intero da 1 in su"),
+        )
+        for key, ok, want in rules:
+            if key in data and not ok(data[key]):
+                default = cls.model_fields[key].get_default(call_default_factory=True)
+                shown = "–".join(default) if isinstance(default, list) else default
+                problems.append(f"settings.yaml: body.{key} non valido ({data[key]!r}): serve {want}; uso {shown}")
+                del data[key]
+        data["problems"] = problems
+        return data
 
 
 class Settings(_Model):

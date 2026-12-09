@@ -180,8 +180,8 @@ function sv(tag, attrs) {
   return e;
 }
 const nf = (v, nd = 0) => v == null || Number.isNaN(v) ? "–" : Number(v).toLocaleString("it-IT", { minimumFractionDigits: nd, maximumFractionDigits: nd });
-// the sign of the number as shown: −0.01 at one decimal is "0,0", not "−0,0"
-const sgn = (v, nd = 0) => { if (v == null) return "–"; const r = +Math.abs(v).toFixed(nd); return (r === 0 ? "" : v > 0 ? "+" : "−") + nf(r, nd); };
+// the sign of the number as shown, rounded as nf rounds it: −0.01 at one decimal is "0,0", not "−0,0"; 1.45 is "+1,5"
+const sgn = (v, nd = 0) => { if (v == null) return "–"; const s = nf(Math.abs(v), nd); return (/[1-9]/.test(s) ? (v > 0 ? "+" : "−") : "") + s; };
 const pctf = (v, nd = 0) => v == null ? "–" : nf(v * 100, nd) + "%";
 function hms(s) {
   if (!s) return "–";
@@ -767,7 +767,7 @@ function fillGaps(vals) { const out = vals.slice(); let last = null; for (let i 
 function bodyCard(B) {
   const T = B.series, s = B.summary || {}, last = s.last || {}, kg = v => nf(v, 1) + " kg";
   const card = el("div", { class: "card", id: "body" }, el("h3", { text: "Peso e composizione" }),
-    el("p", { class: "muted", text: `Fonte: ${B.source_label}${s.weigh_ins ? ` · ${nf(s.weigh_ins)} pesate` : ""}. Tendenza e medie usano una pesata al giorno, la prima del mattino.` }));
+    el("p", { class: "muted", text: `Fonte: ${B.source_label}${s.weigh_ins ? ` · ${nf(s.weigh_ins)} ${s.weigh_ins === 1 ? "pesata" : "pesate"}` : ""}. Tendenza e medie usano una pesata al giorno: la prima del mattino, se c'è.` }));
   // watts per kilo as the table's «Oggi» has them: empty when the trend is too old to be today's weight
   const C0 = B.table || {}, wkgRow = (C0.rows || []).find(r => r.key === "w_per_kg"), nowCol = (C0.columns || []).findIndex(c => c.key === "now");
   const wkgNow = wkgRow && nowCol >= 0 ? wkgRow.values[nowCol] : null;

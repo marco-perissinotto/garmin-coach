@@ -60,7 +60,7 @@ def payload(conn: sqlite3.Connection, paths: Paths, settings: Settings, *, clock
         "strength": data_m.strength(ctx), "health": data_m.health(ctx, series), "body": data_m.body_block(ctx),
         "patterns": data_m.patterns(ctx),
         "event": data_m.event_compare(ctx), "years": data_m.years(ctx), "recent": data_m.recent(ctx),
-        "problems": inputs.problems, "freshness": _freshness(conn, now, freshness),
+        "problems": [*inputs.problems, *settings.body.problems], "freshness": _freshness(conn, now, freshness),
     }
     d["insights"] = insights_m.build(d)
     return d

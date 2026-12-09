@@ -27,6 +27,9 @@ METRIC_SECTIONS = {
     "zone": "Fitness indicators (instead of VO2max)", "lthr": "Fitness indicators (instead of VO2max)",
     "ftp": "Fitness indicators (instead of VO2max)", "phase": "Event phases", "fase": "Event phases",
     "taper": "Event phases", "events": "Event phases",
+    "peso": "Weight and body composition", "weight": "Weight and body composition",
+    "composizione": "Weight and body composition", "composition": "Weight and body composition",
+    "body composition": "Weight and body composition", "composizione corporea": "Weight and body composition",
 }
 
 _TEXT = {
@@ -159,6 +162,8 @@ def metric_section(name: str, doc: Path = METRICS_DOC) -> str | None:
                 re.finditer(r"^## (.+?)\n(.*?)(?=^## |\Z)", doc.read_text(encoding="utf-8"), re.M | re.S)}
     key = name.strip().lower()
     heading = METRIC_SECTIONS.get(key) or next((h for h in sections if key and key in h.lower()), None)
-    if heading is None or heading not in sections:
+    if heading is not None and heading not in sections:  # an alias names the start of a longer heading
+        heading = next((h for h in sections if h.startswith(heading)), None)
+    if heading is None:
         return None
     return f"### {heading}\n\n{sections[heading]}"

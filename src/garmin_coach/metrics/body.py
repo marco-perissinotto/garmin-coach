@@ -12,6 +12,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from ..body import BodyRow
+from ..context.fmt import dec, half_up
 
 MORNING_WINDOW = ("03:00", "12:00")  # settings.body.morning_window overrides it
 OUTLIER_PCT = 3.0  # settings.body.outlier_pct overrides it
@@ -22,7 +23,7 @@ TREND_TAU_DAYS = 7.0
 MEAN7_MIN, MEAN28_MIN = 3, 8  # accepted values needed for the 7- and 28-day means
 SLOPE_DAYS, SLOPE_MIN_N, SLOPE_MIN_SPAN_DAYS = 28, 8, 14
 COMP_DAYS, COMP_MIN_N = 28, 8  # composition: two 28-day windows, at least 8 morning values in each
-SHARE_MIN_CHANGE_KG = 1.0  # the 28-day weight mean must move this much before the change is split into fat / lean
+SHARE_MIN_CHANGE_KG = 1.0  # fat + fat-free mass (28-day means, morning weigh-ins) must move this much: ``change``
 OLD_WEIGH_IN_DAYS = 10
 FAST_LOSS_PCT_WEEK = -0.75
 FAST_LOSS_STRONG_PCT_WEEK = -1.0
@@ -52,22 +53,23 @@ class DayWeight:
         return self.row.weight_kg
 
 
-def _minutes(hhmm: str) -> int:
-    h, m = hhmm.split(":")
-    return int(h) * 60 + int(m)
+def _seconds(hhmm: str) -> int:
+    """Seconds since midnight of ``HH:MM`` or ``HH:MM:SS`` (the log keeps the seconds when its source has them)."""
+    h, m, *s = hhmm.split(":")
+    return int(h) * 3600 + int(m) * 60 + (int(s[0]) if s else 0)
 
 
 def representative(rows: Iterable[BodyRow], window: Sequence[str] = MORNING_WINDOW) -> list[DayWeight]:
-    """One weigh-in per day, oldest first: the earliest inside the morning window (``morning``), else the earliest
-    with a time, else the one without a time."""
-    lo, hi = _minutes(window[0]), _minutes(window[1])
+    """One weigh-in per day, oldest first: the earliest inside the morning window (``morning``; both ends included,
+    to the second: 12:00:30 is past 12:00), else the earliest with a time, else the one without a time."""
+    lo, hi = _seconds(window[0]), _seconds(window[1])
     by_day: dict[date, list[BodyRow]] = defaultdict(list)
     for r in rows:
         by_day[r.date].append(r)
     out = []
     for d in sorted(by_day):
-        timed = sorted((r for r in by_day[d] if r.time), key=lambda r: _minutes(r.time or "0:0"))
-        morning = [r for r in timed if lo <= _minutes(r.time or "0:0") <= hi]
+        timed = sorted((r for r in by_day[d] if r.time), key=lambda r: _seconds(r.time or "0:0"))
+        morning = [r for r in timed if lo <= _seconds(r.time or "0:0") <= hi]
         if morning:
             out.append(DayWeight(d, morning[0], True))
         else:
@@ -176,6 +178,38 @@ def composition(days: Sequence[DayWeight], end: date) -> dict[str, dict[str, flo
     return out
 
 
+def change(comp: dict[str, dict[str, float]]) -> dict[str, float] | None:
+    """The change of weight between the two composition windows, split into fat and fat-free mass, from the same
+    morning weigh-ins (``composition``): ``weight_kg`` = ``fat_kg`` + ``lean_kg``, the changes of the two 28-day means
+    (fat-free mass = weight − fat mass, so the sum is the change of their mean weight). None without both measures or
+    when the change is under ``SHARE_MIN_CHANGE_KG``. ``fat_share`` and ``lean_share`` (0–1, summing to 1) only when
+    both masses moved the way of the total; when one went the other way a share would be below 0 or above 1, and the
+    two changes in kg say it instead."""
+    fm, ffm = comp.get("fat_mass_kg"), comp.get("fat_free_mass_kg")
+    if not fm or not ffm:
+        return None
+    fat = round(fm["recent"] - fm["previous"], 2) + 0.0  # + 0.0: no -0.0
+    lean = round(ffm["recent"] - ffm["previous"], 2) + 0.0
+    total = round(fat + lean, 2) + 0.0
+    if abs(total) < SHARE_MIN_CHANGE_KG - 1e-9:
+        return None
+    out = {"weight_kg": total, "fat_kg": fat, "lean_kg": lean}
+    if fat * total >= 0 and lean * total >= 0:
+        out["fat_share"] = round(fat / total, 2) + 0.0
+        out["lean_share"] = round(1 - out["fat_share"], 2) + 0.0
+    return out
+
+
+def lean_loss(ch: dict[str, float] | None) -> bool:
+    """The change the brief flags and the dashboard warns about: a loss with at least ``LEAN_SHARE_FLAG`` of it in the
+    fat-free mass, or a loss with the fat mass up (all of it, and more, fat-free)."""
+    if not ch or ch["weight_kg"] >= 0:
+        return False
+    if "lean_share" in ch:
+        return ch["lean_share"] >= LEAN_SHARE_FLAG - 1e-9
+    return ch["fat_kg"] > 0
+
+
 def _weeks(days: Sequence[DayWeight], end: date, n: int = 4) -> list[dict[str, Any]]:
     """Weekly means of the last ``n`` calendar weeks (Monday first, the current one in progress), newest first."""
     monday = end - timedelta(days=end.weekday())
@@ -186,9 +220,14 @@ def _weeks(days: Sequence[DayWeight], end: date, n: int = 4) -> list[dict[str, A
         morning = [d for d in sel if d.morning]
         fat = [v for d in morning if (v := d.row.fat_ratio) is not None]
         muscle = [d.row.muscle_mass_kg for d in morning if d.row.muscle_mass_kg is not None]
-        out.append({"start": start.isoformat(), "n": len(sel), "weight_kg": _mean([d.kg for d in sel], 1, 1),
-                    "fat_pct": _mean(fat, 1, 1), "muscle_mass_kg": _mean(muscle, 1, 1)})
+        out.append({"start": start.isoformat(), "n": len(sel), "weight_kg": _mean1([d.kg for d in sel]),
+                    "fat_pct": _mean1(fat), "muscle_mass_kg": _mean1(muscle)})
     return out
+
+
+def _mean1(values: Sequence[float]) -> float | None:
+    """A mean shown as it is (the 28-day pack's weekly table): one decimal, by the display rule (``half_up``)."""
+    return float(half_up(statistics.fmean(values), 1)) if values else None
 
 
 def _morning_deviation(accepted: Sequence[DayWeight], i: int) -> tuple[float, float] | None:
@@ -263,7 +302,6 @@ def summarize(rows: Sequence[BodyRow], as_of: date, *, ftp: float | None = None,
         out["unexplained"] = u
     m7 = _mean([d.kg for d in _window(accepted, as_of, 7)], MEAN7_MIN)
     m28 = _mean([d.kg for d in _window(accepted, as_of, 28)], MEAN28_MIN)
-    prev28 = _mean([d.kg for d in _window(accepted, as_of, 28, 28)], MEAN28_MIN)
     out.update({k: v for k, v in (("mean7_kg", m7), ("mean28_kg", m28)) if v is not None})
     sl = slope(accepted, as_of)
     if sl is not None:
@@ -271,13 +309,9 @@ def summarize(rows: Sequence[BodyRow], as_of: date, *, ftp: float | None = None,
     comp = composition(accepted, as_of)
     if comp:
         out["composition"] = comp
-    if m28 is not None and prev28 is not None and abs(m28 - prev28) >= SHARE_MIN_CHANGE_KG \
-            and "fat_mass_kg" in comp and "fat_free_mass_kg" in comp:
-        dfm = comp["fat_mass_kg"]["recent"] - comp["fat_mass_kg"]["previous"]
-        dffm = comp["fat_free_mass_kg"]["recent"] - comp["fat_free_mass_kg"]["previous"]
-        if abs(dfm + dffm) > 1e-9:
-            out["change"] = {"weight_kg": round(m28 - prev28, 2), "fat_share": round(dfm / (dfm + dffm), 2),
-                             "lean_share": round(dffm / (dfm + dffm), 2)}
+    ch = change(comp)
+    if ch is not None:
+        out["change"] = ch
     if ftp and t:
         out["w_per_kg"] = round(ftp / t, 2)
     recent_excluded = [d for d in excluded if (as_of - d.date).days < EXCLUDED_DAYS]
@@ -296,14 +330,14 @@ def flags(s: dict[str, Any], accepted: Sequence[DayWeight], as_of: date,
     f: list[str] = []
     pct = s.get("slope_pct_week")
     if pct is not None:
-        kg = s["slope_kg_week"]
+        rate = f"{dec(s['slope_kg_week'], 2, True)} kg/settimana, {dec(pct, 1, True)}%"
         if pct <= FAST_LOSS_STRONG_PCT_WEEK:
-            f.append(f"Peso in calo rapido ({kg:+.2f} kg/settimana, {pct:+.1f}%): rischio di energia insufficiente "
-                     "per l'allenamento, verificare l'alimentazione")
+            f.append(f"Peso in calo rapido ({rate}): rischio di energia insufficiente per l'allenamento, verificare "
+                     "l'alimentazione")
         elif pct <= FAST_LOSS_PCT_WEEK:
-            f.append(f"Peso in calo veloce ({kg:+.2f} kg/settimana, {pct:+.1f}%): attenzione al recupero")
+            f.append(f"Peso in calo veloce ({rate}): attenzione al recupero")
         elif pct >= GAIN_PCT_WEEK:
-            f.append(f"Peso in aumento ({kg:+.2f} kg/settimana, {pct:+.1f}%)")
+            f.append(f"Peso in aumento ({rate})")
     if len(accepted) >= 2:
         a, b = accepted[-1], accepted[-2]
         # Two morning weigh-ins only: from an afternoon to the next morning a kilo less is ordinary (seen in the
@@ -312,15 +346,20 @@ def flags(s: dict[str, Any], accepted: Sequence[DayWeight], as_of: date,
             swing = (a.kg - b.kg) / b.kg * 100
             if abs(swing) >= FLUID_SWING_PCT:
                 note = f"; nota della pesata: «{a.row.note}»" if a.row.note else ""
-                f.append(f"Peso {a.kg - b.kg:+.1f} kg ({swing:+.1f}%) rispetto al giorno prima: probabile "
-                         f"variazione di liquidi (sudorazione, carboidrati, sale), non di massa{note}")
+                # the difference of two stored (2-decimal) weights, rounded to 2 first: 71.15 − 70.0 is 1.15, not
+                # 1.1500000000000057 or 1.149999…
+                f.append(f"Peso {dec(round(a.kg - b.kg, 2), 1, True)} kg ({dec(swing, 1, True)}%) rispetto al giorno "
+                         "prima: probabile variazione di liquidi (sudorazione, carboidrati, sale), non di "
+                         f"massa{note}")
     ch = s.get("change")
-    if ch and ch["weight_kg"] <= -SHARE_MIN_CHANGE_KG and ch["lean_share"] >= LEAN_SHARE_FLAG:
-        # above 1 the fat mass went up while the weight went down: "167 %" of a loss is not a share
-        share = (f"{ch['lean_share'] * 100:.0f}% massa magra" if ch["lean_share"] <= 1 else
-                 "tutto di massa magra e con la massa grassa in aumento")
-        f.append(f"Calo di peso di {-ch['weight_kg']:.1f} kg in 28 giorni, {share} "
-                 "secondo la bilancia (da confermare: la bioimpedenza risente dell'idratazione)")
+    if ch and lean_loss(ch):
+        lost = f"Calo di peso di {dec(-ch['weight_kg'], 1)} kg in {COMP_DAYS} giorni (pesate del mattino)"
+        if "lean_share" in ch:
+            what = f"{lost}, {dec(ch['lean_share'] * 100, 0)}% massa magra secondo la bilancia"
+        else:  # the fat mass went up while the weight went down: a share of the loss would be above 100 %
+            what = (f"{lost}: massa magra {dec(ch['lean_kg'], 1, True)} kg, massa grassa {dec(ch['fat_kg'], 1, True)} "
+                    "kg secondo la bilancia, quindi tutto di massa magra")
+        f.append(f"{what} (da confermare: la bioimpedenza risente dell'idratazione)")
     if s.get("excluded"):
         n = len(s["excluded"])
         f.append(f"{n} pesat{'a esclusa' if n == 1 else 'e escluse'} dalle medie negli ultimi {EXCLUDED_DAYS} giorni "

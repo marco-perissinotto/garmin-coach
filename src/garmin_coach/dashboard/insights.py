@@ -7,6 +7,7 @@ what to focus on, what to keep an eye on; plus "lo sapevi?" patterns from their 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from datetime import date
 from typing import Any
@@ -31,9 +32,14 @@ TRI_SHARE = {"swim": 0.10, "bike": 0.52, "run": 0.38}  # typical share of a 70.3
 
 # -- formatting -----------------------------------------------------------------------------------------------------
 def n_it(v: float | None, nd: int = 0, signed: bool = False) -> str:
+    """Italian number with the packs' rounding rule (``fmt.half_up``, as the page's ``nf``): a narrow space between
+    thousands, a comma before the decimals, a real minus; ``signed``: + or − in front, none on a zero."""
     if v is None:
         return "–"
-    s = f"{v:+,.{nd}f}" if signed else f"{v:,.{nd}f}"
+    if not math.isfinite(v):
+        return str(v)
+    d = fmt.half_up(v, nd)
+    s = f"{d:+,f}" if signed and d != 0 else f"{d:,f}"
     return s.replace(",", " ").replace(".", ",").replace("-", "−")
 
 
@@ -316,14 +322,16 @@ def _body(d: dict[str, Any], out: list[dict[str, Any]]) -> None:
                          f"giorni ({pct_it(pct, 1)} del peso), su {n.get('weight_28', 0)} pesate. {why}",
                          8 if strong else 6, ref="body"))
     ch = s.get("change")
-    lean = bool(ch and ch["weight_kg"] <= -body_m.SHARE_MIN_CHANGE_KG and ch["lean_share"] >= body_m.LEAN_SHARE_FLAG)
+    lean = body_m.lean_loss(ch)  # the brief's flag: the same change, the same rule
     if ch and lean:
-        # above 1 the fat mass went up while the weight went down: "167 %" of a loss is not a share
-        share = (f"il {n_it(ch['lean_share'] * 100)}% è massa magra" if ch["lean_share"] <= 1 else
-                 "il calo è tutto di massa magra, mentre la massa grassa è salita")
+        if "lean_share" in ch:
+            share = f" e, secondo la bilancia, il {n_it(ch['lean_share'] * 100)}% è massa magra"
+        else:  # the fat mass went up while the weight went down: a share of the loss would be above 100 %
+            share = (f": secondo la bilancia massa magra {n_it(ch['lean_kg'], 1, True)} kg e massa grassa "
+                     f"{n_it(ch['fat_kg'], 1, True)} kg, quindi il calo è tutto di massa magra")
         out.append(_item("watch", "Peso", "Nel calo di peso c'è massa magra",
-                         f"La media di {body_m.COMP_DAYS} giorni è scesa di {n_it(-ch['weight_kg'], 1)} kg rispetto "
-                         f"ai {body_m.COMP_DAYS} prima e, secondo la bilancia, {share} "
+                         f"La media di {body_m.COMP_DAYS} giorni delle pesate del mattino è scesa di "
+                         f"{n_it(-ch['weight_kg'], 1)} kg rispetto ai {body_m.COMP_DAYS} prima{share} "
                          "(da confermare: la bioimpedenza risente dell'idratazione). Su "
                          f"{n.get('fat_recent', 0)} e {n.get('fat_previous', 0)} pesate del mattino.", 6, ref="body"))
     t = d.get("target")
@@ -358,11 +366,15 @@ def _body(d: dict[str, Any], out: list[dict[str, Any]]) -> None:
     comp = s.get("composition") or {}
     fm, ffm = comp.get("fat_mass_kg"), comp.get("fat_free_mass_kg")
     if fm and ffm:
-        # The rule is applied to the one-decimal numbers the sentence shows, so the differences beside them are theirs
-        # and never read as under the threshold ("8,8 contro 9,2 (−0,4 kg)" from 8.75 and 9.25).
-        d_fm = round(round(fm["recent"], 1) - round(fm["previous"], 1), 1)
-        d_ffm = round(round(ffm["recent"], 1) - round(ffm["previous"], 1), 1) + 0.0  # no "−0,0"
-        if not fast and d_fm <= -FAT_LOSS_KG and abs(d_ffm) <= LEAN_STABLE_KG:
+        # The rule is applied to the one-decimal numbers the sentence shows (rounded as n_it shows them), so the
+        # differences beside them are theirs and never read as under the threshold ("8,8 contro 9,3 (−0,5 kg)" from
+        # 8.75 and 9.25). Never beside the warning about lean mass in the same loss.
+        def shown(v: float) -> float:
+            return float(fmt.half_up(v, 1))
+
+        d_fm = round(shown(fm["recent"]) - shown(fm["previous"]), 1)
+        d_ffm = round(shown(ffm["recent"]) - shown(ffm["previous"]), 1) + 0.0  # no "−0,0"
+        if not fast and not lean and d_fm <= -FAT_LOSS_KG + 1e-9 and abs(d_ffm) <= LEAN_STABLE_KG + 1e-9:
             out.append(_item("strong", "Peso", "Meno massa grassa, massa magra stabile",
                              f"Massa grassa media {n_it(fm['recent'], 1)} kg negli ultimi {body_m.COMP_DAYS} giorni "
                              f"contro {n_it(fm['previous'], 1)} nei {body_m.COMP_DAYS} prima "

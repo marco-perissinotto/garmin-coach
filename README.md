@@ -146,7 +146,7 @@ Vanno nella cartella `<dati>/config/`. I modelli sono in [config/](config/):
 | `history.md` | La storia atletica che Garmin non può sapere: infortuni, cosa ha funzionato, gare passate |
 | `coach-notes.md` | Le regole di coaching concordate, una riga per regola con la data |
 | `coaching-state.yaml` | Opzionale, lo scrive il coach: lo stato attuale (sintomi riferiti, piano dei prossimi giorni con le condizioni che lo cambiano, decisioni aperte e prese). Si sovrascrive, non è un diario; si può correggere a mano |
-| `body-log.csv` | Opzionale: lo storico delle pesate (peso, grasso, muscolo, ossa, acqua e le altre misure della bilancia), una riga per pesata. Lo riempie il coach in chat («registra la pesata»), oppure `garmin-coach body add` o `body import` (per esempio l'export di Withings); si apre e si corregge anche con un foglio di calcolo. Prima di ogni riscrittura ne resta una copia in `<dati>/backups/` |
+| `body-log.csv` | Opzionale: il registro delle pesate (peso, grasso, muscoli, ossa, acqua e le altre misure della bilancia), una riga per pesata. Lo riempie il coach in chat («registra la pesata»), oppure `garmin-coach body add` o `body import` (per esempio l'export di Withings); si apre e si corregge anche con un foglio di calcolo. Ogni versione scritta viene copiata in `<dati>/backups/` |
 | `settings.yaml` | Opzionale: scadenze della cache, ritmo delle chiamate, giorni di storico da caricare, file FIT (blocco `fit:`, vedi [config/settings.example.yaml](config/settings.example.yaml)) |
 
 Questa cartella è l'unica cosa da tenere allineata tra un computer e l'altro: ogni computer tiene la propria cache
@@ -201,14 +201,17 @@ Withings e non scrive su Garmin: il registro si riempie in uno di questi modi.
 | Come | Cosa fare |
 |---|---|
 | In chat, dettando | «Stamattina 70,4 kg, grasso 15,5%»: il coach registra la pesata (strumento `log_weigh_ins`) e conferma in una riga |
-| In chat, dal sito Withings | In un Claude che ha un browser e la tua sessione Withings aperta (per esempio sul Mac): `/coach weigh` in Claude Code, «registra la pesata» in Claude Desktop. Il coach legge le misure più recenti dell'ultima registrata e le scrive; lo fa anche dopo `/coach sync` |
+| In chat, dal sito Withings | In un Claude che ha un browser e la tua sessione Withings aperta (per esempio sul Mac): `/coach weigh` in Claude Code, «registra la pesata» in Claude Desktop. Il coach legge sul sito le pesate successive all'ultima registrata e le scrive nel registro; lo fa anche dopo `/coach sync` |
 | Dal terminale | `garmin-coach body add 2026-12-08 72.4 --time 07:12 --fat-pct 12.1` |
 | Dall'export di Withings | Scarica i tuoi dati dal sito Withings (è gratuito) e lancia `garmin-coach body import weight.csv`; con `--dry-run` vedi prima cosa cambierebbe |
 
+- **La prima pesata.** Se finora il peso viene da Garmin, prima di registrare la prima pesata esegui
+  `garmin-coach body import --from-garmin` (copia nel registro le pesate di Garmin): altrimenti tutte le tendenze
+  ripartono da quella sola riga.
 - **Ripetere è sicuro.** Una pesata già presente resta com'è; una che completa o corregge quella registrata la
   aggiorna, e il coach ti dice quale valore ha sostituito. Se anche una sola pesata di un gruppo non è valida (un
   peso fuori dai limiti, una data futura) non viene scritto nulla e il coach rilegge i numeri.
-- **Ricostruire lo storico.** Se il file si perde o si rovina: `garmin-coach body restore` rimette l'ultima copia di
+- **Ricostruire il registro.** Se il file si perde o si rovina: `garmin-coach body restore` rimette l'ultima copia di
   sicurezza (ne restano 20 in `<dati>/backups/`, una per ogni versione scritta); oppure reimporta l'export di
   Withings; oppure chiedi al coach «ricarica tutte le pesate» e le rilegge dal sito.
 - **Correggere.** Un numero letto da una pagina può essere sbagliato: il file si apre e si corregge con un editor o
@@ -241,7 +244,7 @@ Withings e non scrive su Garmin: il registro si riempie in uno di questi modi.
 | `garmin-coach normalize --all` | Ricostruisce le tabelle dai dati grezzi salvati, senza contattare Garmin |
 | `garmin-coach status [--watch] [--json]` | Età della cache per livello, storico caricato?, lavoro in corso con avanzamento e stima di fine, quante attività hanno il FIT |
 | `garmin-coach jobs list \| show <id> \| cancel <id> \| prune` | Storico e controllo dei lavori di sincronizzazione |
-| `garmin-coach body show \| add \| import \| remove \| restore` | Lo storico delle pesate (`body-log.csv`): mostrarlo, aggiungere una pesata, importare un file (l'export di Withings `weight.csv`, una copia del registro, oppure `--from-garmin` per le pesate già nella cache), togliere una pesata, rimettere una copia di sicurezza. Ripetere un import non crea doppioni; `--dry-run` mostra cosa cambierebbe |
+| `garmin-coach body show \| add \| import \| remove \| restore` | Il registro delle pesate (`body-log.csv`): mostrarlo, aggiungere una pesata, importare un file (l'export di Withings `weight.csv`, una copia del registro, oppure `--from-garmin` per le pesate già nella cache), togliere una pesata, rimettere una copia di sicurezza. Ripetere un import non crea doppioni; `--dry-run` mostra cosa cambierebbe |
 | `garmin-coach profile show \| link <cartella> \| unlink` | Dove stanno i file personali; `link` li sposta in una cartella condivisa tra i tuoi computer, `unlink` torna a quelli locali ([Usare due computer](#usare-due-computer)) |
 | `garmin-coach context show [daily\|weekly\|events\|athlete\|recent\|instructions] [--offline]` | Stampa un pack pronto da incollare in una chat; senza `--offline` aggiorna prima i dati che servono |
 | `garmin-coach context build [--offline]` | Ricalcola le metriche e riscrive tutti i pack in `<dati>/context/` |
@@ -285,12 +288,12 @@ Markdown (più `context.json` con gli stessi dati strutturati):
 
 | Pack | Contenuto |
 |---|---|
-| `daily-brief.md` | Oggi: segnali di attenzione, stato di coaching (sintomi riferiti, piano concordato, decisioni aperte, con la data dell'ultimo aggiornamento; segnalato da confermare se ha più di 7 giorni), prontezza (euristica) con motivazioni, sonno, HRV, FC a riposo, Body Battery, attività di oggi e ieri, carico (ATL/CTL/TSB/ACWR), prossime gare |
+| `daily-brief.md` | Oggi: segnali di attenzione, stato di coaching (sintomi riferiti, piano concordato, decisioni aperte, con la data dell'ultimo aggiornamento; segnalato da confermare se ha più di 7 giorni), prontezza (euristica) con motivazioni, sonno, HRV, FC a riposo, Body Battery, attività di oggi e ieri, carico (ATL/CTL/TSB/ACWR), peso e composizione corporea (ultima pesata, tendenza, confronto a 28 giorni), prossime gare |
 | `athlete.md` | Profilo, soglie e zone, disponibilità, vincoli, più `history.md` e `coach-notes.md` per intero |
 | `events.md` | Gare in programma con giorni mancanti e fase di preparazione |
 | `last-7d.md`, `last-28d.md` | Tabelle giorno per giorno, settimane per sport, tempo in zona, indicatori di efficienza, potenze di picco, peso |
 | `activities-recent.md` | Le ultime attività con i numeri principali |
-| `coach-instructions.md` | Istruzioni brevi e senza dati personali da usare come istruzioni di un Project di Claude |
+| `coach-instructions.md` | Le regole di coaching complete (circa 2 700 token), senza dati personali, da usare come istruzioni di un Project di Claude |
 
 Le formule e i loro limiti sono in [docs/METRICS.md](docs/METRICS.md). Il VO2max non è disponibile con la Personal
 API: al suo posto ci sono indicatori di efficienza (metri per battito in corsa, watt per battito in bici).
@@ -329,8 +332,10 @@ i dati in cache con l'avviso che potrebbero non essere aggiornati.
 - Il server MCP comunica solo con il processo di Claude sulla stessa macchina (stdio); non apre porte di rete.
   L'opzione `--http` ascolta solo su `127.0.0.1` e richiede un token casuale generato a ogni avvio.
 - Le configurazioni generate per Claude contengono solo il percorso di `uv` e del repo: nessuna chiave.
-- Se usi una cartella condivisa per i file personali, lì finiscono dati di salute (sintomi, infortuni): usa un account
-  personale, non uno aziendale. La chiave API, il database e i file FIT non ci vanno mai.
+- Se usi una cartella condivisa per i file personali, lì finiscono dati di salute (sintomi, infortuni, peso e composizione corporea): usa un account
+  personale, non uno aziendale. La chiave API, il database e i file FIT non ci vanno mai. Il registro delle pesate
+  (`body-log.csv`) ci va con il resto dei file personali: peso e composizione corporea sono dati di salute; le sue
+  copie di sicurezza restano invece su ogni computer.
 - Il gancio pre-commit e un test rifiutano qualsiasi file che contenga una stringa simile a una chiave o a un token.
 
 ## Sviluppo

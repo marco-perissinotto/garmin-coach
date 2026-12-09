@@ -53,10 +53,10 @@ def test_withings_export_is_mapped(tmp_path: Path) -> None:
     imp = read_import(_write(tmp_path, "weight.csv", WITHINGS_IT), TODAY)
     assert imp.kind == "withings-export" and imp.invalid == []
     rich, plain, old = sorted(imp.rows, key=lambda r: r.key, reverse=True)
-    assert rich.as_dict() == {"date": "2026-10-21", "time": "07:31", "weight_kg": 70.4, "fat_mass_kg": 12.5,
+    assert rich.as_dict() == {"date": "2026-10-21", "time": "07:31:24", "weight_kg": 70.4, "fat_mass_kg": 12.5,
                               "muscle_mass_kg": 53.1, "bone_mass_kg": 2.9, "water_pct": 58.5,
                               "source": "withings-export"}  # 41.20 kg of water out of 70.40 kg
-    assert (plain.time, plain.note, plain.fat_mass_kg) == ("18:05", "dopo cena", None)
+    assert (plain.time, plain.note, plain.fat_mass_kg) == ("18:05:00", "dopo cena", None)  # seconds as given
     assert (old.date, old.time) == (date(2025, 4, 22), None)  # midnight = an old entry without a time
 
 
@@ -80,8 +80,8 @@ def test_invalid_rows_are_all_listed(tmp_path: Path) -> None:
     bad = WITHINGS_IT + '"2026-10-19 07:00:00",7.10,,,,,\n"ieri",70,,,,,\n'
     imp = read_import(_write(tmp_path, "weight.csv", bad), TODAY)
     assert len(imp.rows) == 3 and imp.invalid == [
-        "riga 5 non valida (weight_kg: 7.1 is outside the accepted range 20-300)",
-        "riga 6 non valida (date: must be a date as YYYY-MM-DD, got 'ieri')",
+        "line 5 not valid (weight_kg: 7.1 is outside the accepted range 20-300)",
+        "line 6 not valid (date: must be a date as YYYY-MM-DD, got 'ieri')",
     ]
 
 
@@ -93,8 +93,10 @@ def test_reimporting_adds_nothing_and_a_chat_reading_is_not_churned(paths: Paths
     res = add_rows(paths, rows, clock())
     assert res.counts() == {"added": 2, "updated": 1, "unchanged": 0}
     upd = next(r for r in res.results if r.status == "updated")
-    # the export's comment completes the row; a note alone leaves the source as it was (D-101)
-    assert upd.changes == {"note": [None, "dopo cena"]} and upd.row.source == "withings"
+    # the export's comment completes the row and its time gains the seconds; a note or a time alone leaves the source
+    # as it was (D-101)
+    assert upd.changes == {"time": ["18:05", "18:05:00"], "note": [None, "dopo cena"]}
+    assert upd.row.source == "withings"
 
     again = add_rows(paths, rows, clock())
     assert again.counts() == {"added": 0, "updated": 0, "unchanged": 3} and not again.written
@@ -128,7 +130,7 @@ def test_from_garmin_fills_only_the_missing_days(paths: Paths, clock: FakeClock,
     imp = from_garmin(conn, load_body_log(paths), TODAY, tz=rome)
     assert [r.date.day for r in imp.rows] == [21] and len(imp.invalid) == 1
     r = imp.rows[0]
-    assert (r.weight_kg, r.bmi, r.time, r.source) == (70.1, 22.4, "08:31", "garmin")
+    assert (r.weight_kg, r.bmi, r.time, r.source) == (70.1, 22.4, "08:31:00", "garmin")
     # West of Greenwich 06:31 GMT is still the evening before: the weigh-in keeps Garmin's day and loses the time.
     pacific = timezone(timedelta(hours=-8))
     assert from_garmin(conn, load_body_log(paths), TODAY, tz=pacific).rows[0].time is None
@@ -142,7 +144,7 @@ def test_from_garmin_does_not_duplicate_a_day_written_meanwhile(paths: Paths, cl
     res = add_rows(paths, imp.rows, clock(), only_missing_days=True)
     assert res.counts() == {"added": 1, "updated": 0, "unchanged": 1}
     assert [(r.key, r.source) for r in load_body_log(paths).rows] == [
-        (("2026-10-20", "06:00"), "garmin"), (("2026-10-21", "07:00"), "manual")]
+        (("2026-10-20", "06:00:00"), "garmin"), (("2026-10-21", "07:00"), "manual")]
 
 
 def test_an_unreadable_log_is_never_overwritten_by_an_import(paths: Paths, clock: FakeClock,
@@ -191,9 +193,9 @@ def test_remove(paths: Paths, clock: FakeClock) -> None:
                      _row("2026-10-21", 70.2, None)], clock())
     with pytest.raises(BodyLogError, match=r"2 weigh-ins on 2026-10-20 \(07:00, 19:00\): give the time"):
         body.remove_row(paths, date(2026, 10, 20), None, clock())
-    assert body.remove_row(paths, date(2026, 10, 20), "19:00", clock()).weight_kg == 71.0
-    assert body.remove_row(paths, date(2026, 10, 21), None, clock()).weight_kg == 70.2
-    assert body.remove_row(paths, date(2026, 10, 20), None, clock()).time == "07:00"  # now the only one
+    assert body.remove_row(paths, date(2026, 10, 20), "19:00", clock()).rows[0].weight_kg == 71.0
+    assert body.remove_row(paths, date(2026, 10, 21), None, clock()).rows[0].weight_kg == 70.2
+    assert body.remove_row(paths, date(2026, 10, 20), None, clock()).rows[0].time == "07:00"  # now the only one
     with pytest.raises(BodyLogError, match="no weigh-in on 2026-10-20"):
         body.remove_row(paths, date(2026, 10, 20), None, clock())
     assert load_body_log(paths).rows == [] and len(body.list_backups(paths)) == 4  # the add, then each removal
@@ -209,8 +211,9 @@ def test_restore_after_the_file_was_lost(paths: Paths, clock: FakeClock) -> None
     first, _, third = body.list_backups(paths)  # one, two and three rows
 
     _log(paths).unlink()
-    src, restored = body.restore(paths, None, clock())  # a single import, then the file is lost: all of it is back
-    assert src == third and len(restored.rows) == 3 and _log(paths).read_bytes() == full
+    res = body.restore(paths, None, clock())  # a single import, then the file is lost: all of it is back
+    assert res.src == third and len(res.log.rows) == 3 and _log(paths).read_bytes() == full
+    assert not res.before_last_write and res.undo is None  # there was no file to keep
 
     clock.advance(seconds=1)
     body.restore(paths, first.name, clock())
@@ -259,7 +262,7 @@ def test_cli_import_dry_run_then_real_then_again(paths: Paths, tmp_path: Path) -
 def test_cli_import_is_all_or_nothing(paths: Paths, tmp_path: Path) -> None:
     f = _write(tmp_path, "weight.csv", WITHINGS_IT + '"2026-10-19 07:00:00",7.10,,,,,\n')
     out = runner.invoke(app_cli, ["body", "import", str(f)])
-    assert out.exit_code == 1 and "riga 5 non valida" in out.output and "nothing was written" in out.output
+    assert out.exit_code == 1 and "line 5 not valid" in out.output and "nothing was written" in out.output
     assert not _log(paths).exists()
     out = runner.invoke(app_cli, ["body", "import", str(f), "--skip-invalid"])
     assert out.exit_code == 0 and "added 3" in out.output and "invalid 1 (skipped)" in out.output
@@ -279,7 +282,7 @@ def test_cli_import_from_garmin(paths: Paths, conn: sqlite3.Connection) -> None:
     assert out.exit_code == 0, out.output
     assert "Garmin cache (garmin): 2 weigh-ins read; added 2" in out.output and "invalid 1 (skipped)" in out.output
     out = runner.invoke(app_cli, ["body", "import", "--from-garmin", "--skip-invalid"])
-    assert "0 weigh-ins read" in out.output and "nothing to write" in out.output
+    assert "0 weigh-ins read" in out.output and "nothing to import" in out.output
 
 
 def test_cli_remove_and_restore(paths: Paths) -> None:
@@ -289,10 +292,179 @@ def test_cli_remove_and_restore(paths: Paths) -> None:
     out = runner.invoke(app_cli, ["body", "remove", day])
     assert out.exit_code == 1 and "give the time" in out.output
     out = runner.invoke(app_cli, ["body", "remove", day, "19:00"])
-    assert out.exit_code == 0 and out.output.strip() == f"removed: {day} 19:00 71 kg (manual)"
+    removed, undo = out.output.strip().splitlines()
+    assert out.exit_code == 0 and removed == f"removed: {day} 19:00 71 kg (manual)"
+    assert undo.startswith("undo with: garmin-coach body restore body-log.bak-")
     _log(paths).unlink()
     listed = runner.invoke(app_cli, ["body", "restore", "--list"]).output.splitlines()
     assert len(listed) == 3 and listed[0].endswith("1 weigh-ins, last " + day)  # newest first: after the removal
     out = runner.invoke(app_cli, ["body", "restore"])
     assert out.exit_code == 0 and "restored body-log.bak-" in out.output and "1 weigh-ins" in out.output
     assert [r.time for r in load_body_log(paths).rows] == ["07:00"]  # the log as it was before it was deleted
+
+
+# -- 6. review of 2026-12-09 -------------------------------------------------------------------------------------------
+def test_restore_without_a_name_undoes_the_last_write(paths: Paths, clock: FakeClock) -> None:
+    with pytest.raises(BodyLogError, match="no backup"):
+        body.restore(paths, None, clock())
+    add_rows(paths, [_row("2026-10-01", 70.0)], clock())
+    with pytest.raises(BodyLogError, match="equals the current log: there is no earlier state"):
+        body.restore(paths, None, clock())  # the only copy is the log itself
+    one = _log(paths).read_bytes()
+    clock.advance(seconds=1)
+    add_rows(paths, [_row("2026-10-02", 70.2)], clock())
+    two = _log(paths).read_bytes()
+    clock.advance(seconds=1)
+    res = body.restore(paths, None, clock())
+    assert res.before_last_write and not res.already and len(res.log.rows) == 1 and _log(paths).read_bytes() == one
+    assert res.undo is not None and res.undo.read_bytes() == two
+    assert body.list_backups(paths)[-1].read_bytes() == one  # the newest copy is the log again
+    clock.advance(seconds=1)
+    assert len(body.restore(paths, None, clock()).log.rows) == 2 and _log(paths).read_bytes() == two  # undone
+    res = body.restore(paths, body.list_backups(paths)[-1].name, clock())
+    assert res.already  # a named copy already in place: nothing written
+
+
+def test_cli_restore_names_the_copy_and_refuses_a_no_op(paths: Paths) -> None:
+    day = (date.today() - timedelta(days=1)).isoformat()
+    runner.invoke(app_cli, ["body", "add", day, "70.4", "--time", "07:00"])
+    out = runner.invoke(app_cli, ["body", "restore"])
+    assert out.exit_code == 1 and "no earlier state" in out.output
+    out = runner.invoke(app_cli, ["body", "add", day, "71.0", "--time", "19:00"])
+    out = runner.invoke(app_cli, ["body", "restore"])
+    assert out.exit_code == 0, out.output
+    assert ", the state before the last write: 1 weigh-ins in" in out.output and "undo with: garmin-coach" in out.output
+    assert [r.time for r in load_body_log(paths).rows] == ["07:00"]
+
+
+def test_backup_names_are_utc_and_sort_with_the_old_local_names(paths: Paths, clock: FakeClock) -> None:
+    paths.backups_dir.mkdir(parents=True, exist_ok=True)
+    old = paths.backups_dir / f"body-log.bak-{(clock() - timedelta(hours=1)).astimezone():%Y%m%d-%H%M%S}.csv"
+    old.write_text("date,weight_kg\n", encoding="utf-8")  # written before this change: local time, no Z
+    res = add_rows(paths, [_row("2026-10-01", 70.0)], clock())
+    assert res.backup is not None and res.backup.name == f"body-log.bak-{clock().astimezone(UTC):%Y%m%d-%H%M%S}Z.csv"
+    assert body.list_backups(paths) == [old, res.backup]
+    # an old name that reads later than now (written in a zone ahead, or the clock went back): the copy just made
+    # is still the newest, so the newest copy always equals the log
+    ahead = paths.backups_dir / f"body-log.bak-{(clock() + timedelta(hours=3)).astimezone():%Y%m%d-%H%M%S}.csv"
+    ahead.write_text("date,weight_kg\n", encoding="utf-8")
+    res = add_rows(paths, [_row("2026-10-02", 70.2)], clock())
+    assert res.backup is not None
+    assert body.list_backups(paths)[-1] == res.backup and res.backup.read_bytes() == _log(paths).read_bytes()
+
+
+def test_backups_keep_the_last_copy_of_each_of_the_last_30_days(paths: Paths, clock: FakeClock) -> None:
+    start = date(2026, 8, 1)
+    for d in range(40):
+        for kg in (70.0, 70.1):  # two writes a day
+            add_rows(paths, [_row((start + timedelta(days=d)).isoformat(), kg)], clock(), keep_backups=2)
+            clock.advance(minutes=1)
+        clock.advance(days=1)
+    clock.advance(days=-1)
+    days = [k[0].astimezone().date() for p in body.list_backups(paths) if (k := body._backup_key(p.name))]
+    today = clock().astimezone().date()
+    assert len(days) == 32 and days[-2:] == [today, today]  # the newest two ...
+    assert days[:-2] == [today - timedelta(days=i) for i in range(30, 0, -1)]  # ... and one a day for 30 days
+    oldest = body.parse_text(body.list_backups(paths)[0].read_text("utf-8")).rows
+    assert oldest[-1].weight_kg == 70.1  # the last copy of its day
+
+
+def test_with_one_backup_the_copy_of_a_hand_edit_survives_the_write(paths: Paths, clock: FakeClock) -> None:
+    add_rows(paths, [_row("2026-10-01", 70.0)], clock(), keep_backups=1)
+    with _log(paths).open("a", encoding="utf-8") as fh:
+        fh.write("2026-10-02,,70.2,,,,,,,,,,manual,a mano\n")
+    edited = _log(paths).read_bytes()
+    res = add_rows(paths, [_row("2026-10-03", 69.9)], clock(), keep_backups=1)
+    assert res.undo is not None and res.undo.read_bytes() == edited
+    assert body.list_backups(paths) == [res.undo, res.backup]
+
+
+def test_importing_a_copy_fills_and_never_overwrites(paths: Paths, tmp_path: Path) -> None:
+    def show() -> dict[str, dict[str, Any]]:
+        out = runner.invoke(app_cli, ["body", "show", "--days", "0", "--json"]).output
+        return {r["date"]: r for r in json.loads(out)["rows"]}
+
+    runner.invoke(app_cli, ["body", "add", "2026-10-01", "70.0", "--time", "07:00"])
+    runner.invoke(app_cli, ["body", "add", "2026-10-02", "72.4", "--time", "07:00"])  # corrected by hand
+    copy = _write(tmp_path, "body-log (1).csv", f"{','.join(body.COLUMNS)}\n"
+                  "2026-10-01,07:00,70.0,15.0,,,,,,,,,manual,\n"  # an empty value of the log: filled
+                  "2026-10-02,07:00,74.2,,,,,,,,,,manual,\n"  # the value before the correction: kept
+                  "2026-10-03,07:00,69.8,,,,,,,,,,manual,\n")  # new, or removed from the log meanwhile
+    out = runner.invoke(app_cli, ["body", "import", str(copy), "--dry-run"])
+    assert out.exit_code == 0, out.output
+    assert "added 1, updated 1, unchanged 1" in out.output
+    assert "2026-10-02 07:00: kept weight_kg 72.4, the file says 74.2" in out.output
+    assert "1 values of the file differ from the log and were kept" in out.output and "--overwrite" in out.output
+    assert "1 weigh-ins added from the copy: if you had removed some of them, remove them again" in out.output
+    assert "dry run" in out.output and "2026-10-03" not in show()
+    out = runner.invoke(app_cli, ["body", "import", str(copy)])
+    assert out.exit_code == 0 and "undo with: garmin-coach body restore body-log.bak-" in out.output
+    rows = show()
+    assert rows["2026-10-02"]["weight_kg"] == 72.4 and rows["2026-10-01"]["fat_pct"] == 15.0 and "2026-10-03" in rows
+    out = runner.invoke(app_cli, ["body", "import", str(copy)])
+    assert "nothing to write: the log already has every weigh-in, and its differing values were kept" in out.output
+    out = runner.invoke(app_cli, ["body", "import", str(copy), "--overwrite"])
+    assert "2026-10-02 07:00: weight_kg 72.4 -> 74.2" in out.output and show()["2026-10-02"]["weight_kg"] == 74.2
+    withings = _write(tmp_path, "weight.csv", WITHINGS_IT)
+    assert runner.invoke(app_cli, ["body", "import", str(withings), "--overwrite"]).exit_code == 2
+    assert runner.invoke(app_cli, ["body", "import", "--from-garmin", "--overwrite"]).exit_code == 2
+
+
+def test_withings_long_comments_are_cut_and_unread_columns_are_not_checked(paths: Paths, tmp_path: Path) -> None:
+    comment = " ".join(["cena"] * 26)  # 129 characters
+    text = (WITHINGS_EN.splitlines()[0] + ',"Fat ratio (%)"\n'
+            f'"2026-10-21 07:31:24",70.40,12.50,2.90,53.10,41.20,{comment},17.8\n')
+    f = _write(tmp_path, "weight.csv", text)
+    imp = read_import(f, TODAY)
+    assert imp.invalid == [] and imp.warnings == ["line 2: comment of 129 characters cut to 120"]
+    note = imp.rows[0].note or ""
+    assert len(note) == 120 and note.endswith("…") and imp.rows[0].weight_kg == 70.4
+    out = runner.invoke(app_cli, ["body", "import", str(f)])
+    assert out.exit_code == 0 and "comment of 129 characters cut to 120" in out.output and "added 1" in out.output
+    with pytest.raises(BodyLogError, match="unit 'lb'"):  # a mass column read in pounds is still refused
+        read_import(_write(tmp_path, "lb.csv", text.replace("Weight (kg)", "Weight (lb)")), TODAY)
+
+
+def test_remove_by_minute_and_rows_with_the_same_key(paths: Paths, clock: FakeClock) -> None:
+    add_rows(paths, [_row("2026-10-20", 70.4, "07:00:10", source="withings-export"),
+                     _row("2026-10-20", 70.5, "07:00:50", source="withings-export"),
+                     _row("2026-10-21", 70.2, "07:12:34", source="withings-export")], clock())
+    assert body.remove_row(paths, date(2026, 10, 21), "07:12", clock()).rows[0].time == "07:12:34"
+    with pytest.raises(BodyLogError, match=r"2 weigh-ins on 2026-10-20 \(07:00:10, 07:00:50\): give the time"):
+        body.remove_row(paths, date(2026, 10, 20), "07:00", clock())
+    assert body.remove_row(paths, date(2026, 10, 20), "07:00:50", clock()).rows[0].weight_kg == 70.5
+
+    _log(paths).write_text(f"{','.join(body.COLUMNS)}\n2026-10-22,07:00,70.1,,,,,,,,,,manual,\n"
+                           "2026-10-22,07:00,70.1,,,,,,,,,,manual,\n", encoding="utf-8")  # a hand edit
+    out = runner.invoke(app_cli, ["body", "remove", "2026-10-22", "07:00"])
+    assert out.exit_code == 1 and "have the same date and time (70.1 kg, 70.1 kg): pass --all" in out.output
+    out = runner.invoke(app_cli, ["body", "remove", "2026-10-22", "07:00", "--all"])
+    assert out.exit_code == 0 and out.output.count("removed: 2026-10-22 07:00 70.1 kg") == 2
+    assert load_body_log(paths).rows == []
+
+
+def test_cli_messages(paths: Paths, tmp_path: Path) -> None:
+    out = runner.invoke(app_cli, ["body", "add", "2026-10-20", "700"])
+    assert out.exit_code == 1 and "outside the accepted range" in out.output and "[red]" not in out.output
+    day = (date.today() - timedelta(days=1)).isoformat()
+    runner.invoke(app_cli, ["body", "add", day, "70.4", "--time", "07:00:12"])
+    out = runner.invoke(app_cli, ["body", "show"])
+    assert "07:00:12" in out.output and "note" not in out.output
+    runner.invoke(app_cli, ["body", "add", day, "70.4", "--time", "07:00:12", "--note", "pizza [ieri] sera"])
+    lines = runner.invoke(app_cli, ["body", "show"]).output.splitlines()
+    assert lines[1].endswith("  note") and lines[2].endswith("  pizza [ieri] sera")
+    empty = _write(tmp_path, "empty.csv", ",".join(body.COLUMNS) + "\n")
+    out = runner.invoke(app_cli, ["body", "import", str(empty)])
+    assert "nothing to import: the file has no valid weigh-in" in out.output and "nothing to write" not in out.output
+
+
+def test_cli_show_json_with_an_unreachable_folder(paths: Paths, tmp_path: Path) -> None:
+    from garmin_coach import profile
+
+    drive = tmp_path / "drive"
+    drive.mkdir()
+    profile.link(paths, drive / "coach")
+    (drive / "coach").rename(drive / "gone")
+    for args in (["body", "show"], ["body", "show", "--json"]):
+        out = runner.invoke(app_cli, args)
+        assert out.exit_code == 1 and "not reachable" in out.output

@@ -180,7 +180,9 @@ class FakeGarmin:
         out = []
         for d in _days(a["start"], a["end"]):
             if date.fromisoformat(d).weekday() == 0:
-                ms = int(datetime.fromisoformat(d).replace(hour=6, tzinfo=UTC).timestamp() * 1000)
+                # noon GMT: the same local day from UTC−12 to UTC+11 (at 06:00 GMT, west of UTC−6 it was the day
+                # before, its time dropped, and the golden brief read "2 giorni fa" one day off)
+                ms = int(datetime.fromisoformat(d).replace(hour=12, tzinfo=UTC).timestamp() * 1000)
                 out.append({**t, "calendarDate": d, "timestampGMT": ms})
         return out
 

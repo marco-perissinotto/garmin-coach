@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -813,3 +813,46 @@ def test_a_note_sent_with_the_time_lands_on_that_weigh_in_and_no_other(svc: Coac
     assert _counts(r) == (0, 1, 0) and r["rows"][0]["changes"] == {"note": [None, "vestito"]}
     rows = {x.time: x for x in body_m.load_body_log(svc.app.paths).rows}
     assert len(rows) == 3 and rows[None].note == "vestito" and rows["07:00"].note == "cena salata"
+
+
+def test_a_note_sent_back_with_seconds_hits_exactly_that_weigh_in(svc: CoachService) -> None:
+    """Two readings of one minute (the export keeps the seconds): `unexplained` gives the time as stored, the coach
+    sends it back exactly, and only that row gets the note."""
+    body_m.add_rows(svc.app.paths, [
+        body_m.make_row({"date": "2026-10-27", "time": t, "weight_kg": kg, "source": "withings-export"})
+        for t, kg in (("07:00:10", "72.40"), ("07:00:50", "72.43"))], svc.app.clock())
+    r = svc.log_weigh_ins([{"date": "2026-10-27", "time": "07:00:50", "weight_kg": 72.43, "note": "cena salata"}])
+    assert _counts(r) == (0, 1, 0) and r["rows"][0]["changes"] == {"note": [None, "cena salata"]}
+    rows = {x.time: x for x in body_m.load_body_log(svc.app.paths).rows}
+    assert rows["07:00:50"].note == "cena salata" and rows["07:00:10"].note is None
+    assert rows["07:00:50"].source == "withings-export"
+
+
+def _year_of_full_rows(svc: CoachService) -> None:
+    start = date(2025, 10, 29)
+    rows = [body_m.make_row({"date": start + timedelta(days=i), "time": "07:00:00", "weight_kg": 70 + (i % 20) / 10,
+                             "fat_pct": 15.5, "fat_mass_kg": 10.9, "muscle_mass_kg": 55.2, "bone_mass_kg": 2.9,
+                             "water_pct": 58.5, "bmi": 22.4, "visceral_fat": 5, "bmr_kcal": 1650,
+                             "heart_rate_bpm": 58, "source": "withings-export",
+                             "note": "una nota di media lunghezza sul giorno"}) for i in range(365)]
+    body_m.add_rows(svc.app.paths, rows, svc.app.clock())
+
+
+def test_get_weight_lists_the_newest_weigh_ins_that_fit(svc: CoachService, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tools_mod, "key_file_status", lambda: _key("missing"))  # the log needs no Garmin key
+    _year_of_full_rows(svc)
+    w = svc.get_weight("2025-10-29", "2026-10-28")
+    assert "error" not in w and w["source"] == "body-log" and "freshness" not in w
+    n = len(w["weigh_ins"])
+    assert 100 < n < 365 and w["note"] == f"365 weigh-ins in this range: the newest {n} are listed"
+    assert w["weigh_ins"][-1]["date"] == "2026-10-28" and len(json.dumps(w)) <= tools_mod.MAX_PAYLOAD_CHARS
+    short = svc.get_weight("2026-10-01", "2026-10-28")
+    assert len(short["weigh_ins"]) == 28 and "note" not in short and "error" not in short
+
+
+def test_knowledge_resource_never_raises_on_a_file_that_is_not_utf8(svc: CoachService) -> None:
+    f = _log_file(svc)
+    f.write_bytes("date,weight_kg,note\r\n2026-10-20,70,caffè\r\n".encode("cp1252"))
+    assert svc.knowledge_text("body-log") == "date,weight_kg,note\n2026-10-20,70,caffè\n"
+    f.write_bytes(b"date,weight_kg,note\n2026-10-20,70,\x81\xc3\n")
+    assert svc.knowledge_text("body-log").startswith("date,weight_kg,note\n2026-10-20,70,")

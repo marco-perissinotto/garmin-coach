@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import os
 import threading
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +89,7 @@ def test_spreadsheet_edits_are_read(paths: Paths, clock: FakeClock) -> None:
     assert log.problems == [] and log.extra_columns == ["Mood"]
     a, b = log.rows
     assert (a.date, a.time, a.weight_kg, a.fat_pct, a.source, a.extra) == (
-        date(2026, 10, 20), "07:12", 70.4, 12.1, "manual", {"Mood": "bene"})
+        date(2026, 10, 20), "07:12:40", 70.4, 12.1, "manual", {"Mood": "bene"})  # the seconds are kept
     assert (b.weight_kg, b.source, b.extra) == (69.9, "withings", {"Mood": "stanco"})
 
     _add(paths, clock, _row(date="2026-10-22", weight_kg=70.0))  # a save keeps the unknown column
@@ -253,7 +253,7 @@ def test_backups_rotate(paths: Paths, clock: FakeClock) -> None:
     for d in range(1, 8):
         add_rows(paths, [_row(date=f"2026-10-{d:02d}")], clock(), keep_backups=3)  # same second: numbered names
     names = [p.name for p in body.list_backups(paths)]
-    stamp = clock().astimezone().strftime("%Y%m%d-%H%M%S")
+    stamp = clock().astimezone(UTC).strftime("%Y%m%d-%H%M%SZ")  # UTC, marked with Z
     assert names == [f"body-log.bak-{stamp}-{n}.csv" for n in (5, 6, 7)]  # 7 copies made, the newest 3 kept
     assert body.list_backups(paths)[-1].read_bytes() == _file(paths).read_bytes()  # the newest = the log
     add_rows(paths, [_row(date="2026-10-09")], clock(), keep_backups=0)
@@ -376,3 +376,212 @@ def test_write_retries_while_another_program_holds_the_file(paths: Paths, monkey
     with pytest.raises(PermissionError):
         body._write_atomic(target, "x")
     assert not target.with_name("body-log.csv.tmp").exists() and target.read_text(encoding="utf-8") != "x"
+
+
+def test_replace_backs_off_for_about_two_seconds(paths: Paths, monkeypatch: pytest.MonkeyPatch) -> None:
+    waits: list[float] = []
+    monkeypatch.setattr(body.os, "replace", lambda src, dst: (_ for _ in ()).throw(PermissionError("locked")))
+    monkeypatch.setattr(body.time, "sleep", waits.append)
+    with pytest.raises(PermissionError):
+        body._write_atomic(paths.config_dir / "body-log.csv", "x")
+    assert len(waits) == body.REPLACE_ATTEMPTS - 1 and waits == sorted(waits) and waits[1] == 2 * waits[0]
+    assert 1.5 <= sum(waits) <= 3.0
+
+
+# -- 8. review of 2026-12-09 ------------------------------------------------------------------------------------------
+def test_times_keep_their_seconds_and_sort_with_both_forms() -> None:
+    assert body.parse_time("7:05:03") == "07:05:03" and body.parse_time("07:05") == "07:05"
+    assert body.parse_time("07:05:00") == "07:05:00"  # kept as given
+    for bad in ("07:05:60", "07:5", "07:05:3"):
+        with pytest.raises(BodyError, match="HH:MM or HH:MM:SS"):
+            body.parse_time(bad)
+    log = parse_text(f"{HEADER}\n2026-10-20,07:01,70,,,,,,,,,,manual,\n2026-10-20,07:00:10,70,,,,,,,,,,manual,\n"
+                     "2026-10-20,07:00,70.1,,,,,,,,,,manual,\n2026-10-20,,70.2,,,,,,,,,,manual,\n")
+    assert [r.time for r in log.rows] == [None, "07:00", "07:00:10", "07:01"]
+
+
+def test_two_readings_of_one_source_in_the_same_minute_stay_two(paths: Paths, clock: FakeClock) -> None:
+    """Withings' export: 07:00:10 72.40 and 07:00:50 72.43. Seconds dropped, they became one row that flipped."""
+    pair = [_row(time="07:00:50", weight_kg="72.43", source="withings-export"),
+            _row(time="07:00:10", weight_kg="72.40", source="withings-export")]
+    assert _add(paths, clock, *pair).counts()["added"] == 2
+    for _ in range(2):
+        assert _add(paths, clock, *pair).counts() == {"added": 0, "updated": 0, "unchanged": 2}
+    assert [(r.time, r.weight_kg) for r in load_body_log(paths).rows] == [("07:00:10", 72.4), ("07:00:50", 72.43)]
+
+
+@pytest.mark.parametrize("stored_kg", ["72.40", "72.43"])
+def test_rows_stored_without_seconds_gain_them_once(paths: Paths, clock: FakeClock, stored_kg: str) -> None:
+    """Migration: a log written before the seconds were kept holds one 07:00 row for the pair above (whichever
+    weight won the flip). Re-importing the export restores the two readings, once, without duplicating anything."""
+    _file(paths).write_text(f"{HEADER}\n2026-10-19,07:31,70.0,,,,,,,,,,withings-export,\n"
+                            f"2026-10-20,07:00,{stored_kg},,,,,,,,,,withings-export,\n", encoding="utf-8")
+    export = [_row(time="07:00:50", weight_kg="72.43", source="withings-export"),  # newest first, as exported
+              _row(time="07:00:10", weight_kg="72.40", source="withings-export"),
+              _row(date="2026-10-19", time="07:31:00", weight_kg="70.00", source="withings-export")]
+    res = _add(paths, clock, *export)
+    assert res.counts() == {"added": 1, "updated": 2, "unchanged": 0}
+    upgraded = [r for r in res.results if r.status == "updated"]
+    assert {tuple(r.changes) for r in upgraded} == {("time",)}  # nothing but the seconds
+    assert ["2026-10-19", "07:31", "07:31:00"] in [[r.row.date.isoformat(), *r.changes["time"]] for r in upgraded]
+    assert _add(paths, clock, *export).counts() == {"added": 0, "updated": 0, "unchanged": 3}
+    assert [r.key for r in load_body_log(paths).rows] == [
+        ("2026-10-19", "07:31:00"), ("2026-10-20", "07:00:10"), ("2026-10-20", "07:00:50")]
+
+
+@pytest.mark.parametrize("chat_first", [True, False])
+def test_a_chat_reading_without_seconds_is_the_export_reading(paths: Paths, clock: FakeClock,
+                                                               chat_first: bool) -> None:
+    chat = _row(time="07:12", weight_kg=72.4, source="withings")
+    export = _row(time="07:12:34", weight_kg="72.43", fat_mass_kg="12.50", source="withings-export")
+    _add(paths, clock, *([chat, export] if chat_first else [export, chat]))
+    rows = load_body_log(paths).rows
+    assert len(rows) == 1 and (rows[0].time, rows[0].weight_kg, rows[0].fat_mass_kg) == ("07:12:34", 72.43, 12.5)
+    assert _add(paths, clock, chat, export).counts()["unchanged"] == 2
+
+
+def test_rule_2_picks_the_closest_candidate(paths: Paths, clock: FakeClock) -> None:
+    _add(paths, clock, _row(time="07:00", weight_kg=72.40, source="withings-export"),
+         _row(time="07:01", weight_kg=72.43, source="withings-export"))
+    res = _add(paths, clock, _row(time="07:02", weight_kg=72.43, source="withings")).results[0]
+    assert res.status == "unchanged" and res.row.time == "07:01"  # the exact weight, not the first row of the day
+    res = _add(paths, clock, _row(time="07:00", weight_kg=72.41, source="withings")).results[0]
+    assert res.row.time == "07:00"  # no exact weight: the nearest time
+    assert [r.weight_kg for r in load_body_log(paths).rows] == [72.41, 72.43]
+    res = _add(paths, clock, _row(weight_kg="72.4", note="vestito")).results[0]  # no time: the nearest weight
+    assert res.row.time == "07:00" and res.changes == {"note": [None, "vestito"]}  # 72.41 kept (precision)
+
+
+@pytest.mark.parametrize("precise_first", [True, False])
+def test_a_less_precise_reading_never_replaces_a_more_precise_one(paths: Paths, clock: FakeClock,
+                                                                   precise_first: bool) -> None:
+    precise = _row(time="07:00", weight_kg="72.43", fat_mass_kg="12.46", source="withings-export")
+    rounded = _row(time="07:00", weight_kg="72.4", fat_mass_kg="12.5", source="withings-export")
+    first, second = (precise, rounded) if precise_first else (rounded, precise)
+    _add(paths, clock, first)
+    res = _add(paths, clock, second).results[0]
+    assert res.status == ("unchanged" if precise_first else "updated")
+    stored = load_body_log(paths).rows
+    assert len(stored) == 1 and (stored[0].weight_kg, stored[0].fat_mass_kg) == (72.43, 12.46)  # either order
+    # a real correction, or a whole number, is still a change
+    res = _add(paths, clock, _row(time="07:00", weight_kg="72.5", source="withings-export")).results[0]
+    assert res.changes == {"weight_kg": [72.43, 72.5]}
+    assert _add(paths, clock, _row(time="07:00", weight_kg=72, source="withings-export")).results[0].changes == {
+        "weight_kg": [72.5, 72.0]}
+
+
+def test_an_unquoted_decimal_comma_is_reported_not_misread(paths: Paths, clock: FakeClock) -> None:
+    typed = "2026-10-21,07:00,72,4,,,,,,,,,,manual,"  # 72,4 without quotes: every cell after it shifts
+    _file(paths).write_text(f"{HEADER}\n2026-10-20,07:00,70.2,,,,,,,,,,manual,dopo cena, poi dolce\n{typed}\n",
+                            encoding="utf-8")
+    log = load_body_log(paths, _today(clock))
+    assert [(r.date.day, r.weight_kg, r.note) for r in log.rows] == [(20, 70.2, "dopo cena, poi dolce")]
+    assert log.problems == [f"{BODY_LOG_FILE}: riga 3 non valida (cells: 15 cells for 14 columns: quote a value "
+                            "that holds a comma, or use ; as the separator)"]
+    _add(paths, clock, _row(date="2026-10-19"))
+    assert _file(paths).read_text(encoding="utf-8").splitlines()[-1] == typed  # kept exactly as typed
+
+
+def test_a_row_dated_tomorrow_is_a_normal_row(paths: Paths, clock: FakeClock) -> None:
+    """The other machine, a time zone ahead, wrote tomorrow's weigh-in: not invalid, and never duplicated."""
+    tomorrow = (_today(clock) + timedelta(days=1)).isoformat()
+    _file(paths).write_text(f"{HEADER}\n{tomorrow},06:30,70.1,,,,,,,,,,withings,\n", encoding="utf-8")
+    log = load_body_log(paths, _today(clock))
+    assert log.problems == [] and log.kept == [] and [r.date.isoformat() for r in log.rows] == [tomorrow]
+    for _ in range(2):
+        _add(paths, clock, _row(date="2026-10-20"))
+        _add(paths, clock, _row(date="2026-10-21"))
+    assert _file(paths).read_text(encoding="utf-8").count(tomorrow) == 1
+    far = (_today(clock) + timedelta(days=5)).isoformat()
+    with _file(paths).open("a", encoding="utf-8") as fh:
+        fh.write(f"{far},,70.0,,,,,,,,,,manual,\n")
+    log = load_body_log(paths, _today(clock))
+    assert len(log.rows) == 4 and log.problems == [f"{BODY_LOG_FILE}: riga 5 ha una data nel futuro ({far})"]
+
+
+def test_an_excel_cp1252_file_is_read_and_saved_as_utf8(paths: Paths, clock: FakeClock) -> None:
+    cp = f"{HEADER}\n2026-10-20,07:00,70.2,,,,,,,,,,manual,caffè e brioche\n".encode("cp1252")
+    _file(paths).write_bytes(cp)
+    log = load_body_log(paths, _today(clock))
+    assert log.rows[0].note == "caffè e brioche" and log.encoding == "cp1252"
+    assert len(log.problems) == 1 and "non è in UTF-8" in log.problems[0]
+    res = _add(paths, clock, _row(date="2026-10-20", time="07:00", weight_kg=70.2))  # nothing changes, yet...
+    assert res.written and res.recoded and res.counts()["unchanged"] == 1  # ... the file is re-encoded
+    assert _file(paths).read_bytes().decode("utf-8").endswith("caffè e brioche\n")
+    assert res.undo is not None and res.undo.read_bytes() == cp  # the original bytes are kept
+    assert load_body_log(paths).problems == []
+
+
+def test_a_file_in_no_known_encoding_says_how_to_fix_it(paths: Paths, clock: FakeClock) -> None:
+    _file(paths).write_bytes(f"{HEADER}\n".encode() + b"2026-10-20,,70,,,,,,,,,,manual,\x81\x8d\xc3\n")
+    log = load_body_log(paths, _today(clock))
+    assert log.unreadable and "CSV UTF-8" in log.problems[0]
+    with pytest.raises(BodyLogError, match="fix it by hand"):
+        _add(paths, clock, _row())
+
+
+def test_readers_wait_for_a_writer_of_the_same_process(paths: Paths, clock: FakeClock) -> None:
+    """A reader holding the file open makes the writer's replace fail on Windows: readers take the same lock."""
+    _add(paths, clock, _row())
+    done = threading.Event()
+    with body._THREAD_LOCK:  # what a writer holds
+        t = threading.Thread(target=lambda: (load_body_log(paths), done.set()))
+        t.start()
+        assert not done.wait(0.3)
+    assert done.wait(5)
+    t.join()
+    with body._locked(paths):  # re-entrant: the writer's own reload does not deadlock
+        assert len(load_body_log(paths).rows) == 1
+
+
+_WORKER = """
+import datetime as dt, sys, time
+from pathlib import Path
+from garmin_coach import body
+from garmin_coach.settings import Paths
+
+home, wid, go, n = Path(sys.argv[1]), int(sys.argv[2]), Path(sys.argv[3]), int(sys.argv[4])
+real = body.parse_text
+def slow(*a, **k):
+    out = real(*a, **k)
+    time.sleep(0.01)  # widen the read-modify-write window: without the file lock writes get lost
+    return out
+body.parse_text = slow
+while not go.exists():
+    time.sleep(0.005)
+now = dt.datetime(2026, 10, 28, 10, 0, tzinfo=dt.UTC)
+for i in range(n):
+    row = body.make_row({"date": f"2026-10-{i + 1:02d}", "time": f"07:{wid:02d}", "weight_kg": 70 + wid})
+    body.add_rows(Paths(home), [row], now)
+"""
+
+
+def test_writers_in_several_processes_lose_nothing(paths: Paths, tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    script, go = tmp_path / "worker.py", tmp_path / "go"
+    script.write_text(_WORKER, encoding="utf-8")
+    workers, each = 4, 6
+    procs = [subprocess.Popen([sys.executable, str(script), str(paths.home), str(w), str(go), str(each)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) for w in range(workers)]
+    go.write_text("", encoding="utf-8")
+    for p in procs:
+        _, errs = p.communicate(timeout=120)
+        assert p.returncode == 0, errs.decode(errors="replace")
+    rows = load_body_log(paths).rows
+    assert len(rows) == workers * each and len({r.key for r in rows}) == workers * each
+
+
+def test_replay_of_a_ten_year_import_is_fast(paths: Paths, clock: FakeClock) -> None:
+    start = date(2016, 1, 1)
+    rows = [make_row({"date": start + timedelta(days=i), "time": "07:00:00", "weight_kg": 70 + (i % 50) / 10,
+                      "fat_mass_kg": 12.5, "muscle_mass_kg": 55.2, "source": "withings-export"}) for i in range(4000)]
+    import time as _time
+
+    t0 = _time.perf_counter()
+    assert _add(paths, clock, *rows).counts()["added"] == 4000
+    t1 = _time.perf_counter()
+    assert _add(paths, clock, *rows).counts()["unchanged"] == 4000
+    t2 = _time.perf_counter()
+    assert t1 - t0 < 3.0 and t2 - t1 < 3.0  # were 10 s and 18 s with a scan of the log per row

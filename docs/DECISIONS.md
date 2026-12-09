@@ -42,7 +42,7 @@ re-seeing an identical body adds no snapshot.
 
 **D-014 Weight units.** The spec documents kilograms; Connect historically returns grams. Values < 1000 are
 treated as kg and stored as grams (`weight_g`, `muscle_mass_g`). To verify against real weigh-ins (none yet, see D-030).
-Verified 2026-12-08 on five weigh-ins entered in Garmin Connect: `weight.all` returns grams (`68800.0` for 68.8 kg)
+Verified 2026-12-08 on five weigh-ins entered in Garmin Connect: `weight.all` returns grams (`70000.0` for 70.0 kg)
 and the BMI; body fat, water, bone and muscle mass are null for weigh-ins typed on the website.
 
 ## Phase 1: sync behaviour
@@ -233,7 +233,7 @@ bare confirmation).
 the file is unreadable), rendered right after "Segnali" (reported symptoms outrank HRV and sleep); it is `None` only
 in past-date packs, which omit the section and the `get_daily_brief` key. `daily_token_budget` default
 2 500 → 3 500 because a full state is ≈ 1 000 tokens (tested with a state near the 4 000-character cap).
-Extended 2026-12-08 (Phase 7.2): 3 500 → 3 700 for the body block of the brief (capped at ~150 tokens), tested
+Extended 2026-12-08 (Phase 7.2): 3 500 → 3 700 for the body block of the brief (capped at ~150 tokens; 180 since D-101 (e)), tested
 with a full state **and** a body block with every measure.
 `get_coaching_state` exists for explicit re-reads; `get_athlete_profile` is unchanged.
 
@@ -255,7 +255,8 @@ dates of another. "Today" always comes from the injectable clock (`load_inputs(p
 
 **D-065 The metrics fingerprint excludes the state.** `inputs_mtime()` used the newest mtime of every file in
 `config/`, so each state write would have forced a ~0.7 s `metrics_daily` recompute (D-045). It now looks only at
-`athlete.yaml` and `events.yaml` (`builder.METRICS_INPUTS`); edits of the Markdown files no longer trigger it either.
+`athlete.yaml` and `events.yaml` (`builder.METRICS_INPUTS`); edits of the Markdown files no longer trigger it either
+(extended by D-096: the body log is outside the fingerprint too).
 
 **D-066 Migration is manual and one-off.** When the brief carries no state, the skill tells the coach to propose an
 initial state from state-like lines found in `coach-notes.md`; the owner deletes those lines by hand. The note tool
@@ -359,8 +360,9 @@ machines by hand or keep it in a private git repo. With the coaching state rewri
 machine in use (a Mac with Claude Desktop), a hand copy diverges within days. Considered: (a) a private git repo
 inside `config/` with pull at server start and commit + push after each write; (b) a folder of a sync client the
 owner already runs on both machines (Google Drive, personal account). Chosen (b): one user, one machine at a time,
-six small text files; no commands to remember, hand edits propagate, and no merge logic to write and test. The price
-is hard rule 8, relaxed for these files only: the key, the database and the FIT files stay local, and `doctor` still
+six small text files (seven with `body-log.csv`, amended); no commands to remember, hand edits propagate, and no merge
+logic to write and test. The price is hard rule 8, relaxed for these files only (amended: the exception now also
+covers weight and body composition, see D-094): the key, the database and the FIT files stay local, and `doctor` still
 fails when the repo, the app data dir or the key sit in a synced folder. The link is a one-line pointer file
 `<app data>/profile-path` read by `Paths.shared_profile`: it is per machine (the folder has a different path on each
 OS), it works for the CLI and the MCP server alike, and nothing has to be written into Claude's config. No environment
@@ -377,7 +379,7 @@ shared folder is left untouched.
 does not exist (Windows: no `G:` drive) or cannot be read (macOS). Creating it would start a second, empty
 profile exactly where the client will later mount the real one. So `Paths.ensure()` does not create a linked folder;
 writes go through `Paths.writable_config_dir()`, which raises `ProfileUnavailable` (the note and state tools answer
-with that message); `load_inputs` reports one problem instead of four "mancante"; `load_state` reports the state as
+with that message, and so does `log_weigh_ins`); `load_inputs` reports one problem instead of four "mancante"; `load_state` reports the state as
 not available instead of "no state yet", so the coach does not start a new one; `doctor` fails on it and skips the
 per-file checks. The startup check does not backfill an empty cache meanwhile: `sync.backfill_days` lives in the
 shared `settings.yaml`, and loading the default year instead of the configured history would be a silent surprise. Settings are
@@ -408,7 +410,8 @@ instructions, the five prompts and the six-line Project text of Phase 2. Now: `c
 Claude Code-only parts (`$ARGUMENTS`, `/coach` arguments, the one-off migration from `coach-notes.md`); the server
 instructions tell a client that was not given the rules to read them with `get_context_pack(name="instructions")`;
 every prompt carries the same pointer, and `daily_checkin`, `weekly_review` and `plan_week` name the FIT analysis and
-the state writes. The Project text grows from ~450 to ~1 500 tokens, read once per chat. To keep the two copies in
+the state writes. The Project text grows from ~450 to ~1 500 tokens, read once per chat (amended: about 2 700 tokens
+since D-101 (e), with the body-log and answer-style rules). To keep the two copies in
 step, `tests/test_context.py` checks that every tool the skill names, and a list of reply fields, appear in both
 languages of the template. A single source (the skill reading the pack) was considered and rejected: the skill would
 cost one more tool call per chat and Claude Code would lose the rules while the server is down.
@@ -490,8 +493,8 @@ reference there is no guard, so a weigh-in after a long gap is always accepted.
 file only like the other two. (a) One invalid entry writes nothing and the answer lists every bad entry in `invalid`
 (index, field, reason): after a partial write the model would not know what to send again, while resending a whole
 batch is safe because the merge is idempotent. (b) `source` belongs to the call and is `manual` or `withings`; a
-`source` key inside an entry is refused, so a row cannot be labelled `garmin` or `withings-export`, which only the
-importers write. (c) The answer departs from PLAN-BODY §7.1: `rows` carries each row's `status` and `changes`
+`source` key inside an entry is refused, so a row cannot be labelled `garmin` or `withings-export` through
+the tool; only the importers and `body add --source` write those. (c) The answer departs from PLAN-BODY §7.1: `rows` carries each row's `status` and `changes`
 (column → [old, new]) with the updated rows first, because the cap of 20 must never drop a replaced value the coach
 has to read back; `rows_more` and a `note` say what is not listed. (d) "The last weigh-in" means the same
 everywhere, the newest row as recorded: `last_weigh_in` here, `body.last` in the brief, `body_log.last` in the
@@ -567,5 +570,7 @@ cold and terse (2026-12-09): he prefers every relevant piece of information, and
 skill (rule 5), both branches of the instructions pack and the MCP prompts now ask for complete, well-articulated
 messages: the reasoning behind each piece of advice, the data it rests on with the numbers, the useful observations
 nobody asked for, in the tone of a coach who knows the athlete (direct but not cold, never telegraphic). The mirror
-test guards the two phrases. The same preference applies to the rules themselves: the instructions' token limit
+test guards the phrases of the style rule ("well-articulated", "never telegraphic", "explain the reasoning", "did not
+ask") in the skill and in both branches of the instructions, and a separate test the same phrases in the MCP prompts
+(`answer`, both languages). The same preference applies to the rules themselves: the instructions' token limit
 (2 500) is raised when a rule needs it, and no rule is cut to fit (D-101 (e)).

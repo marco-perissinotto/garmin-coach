@@ -7,6 +7,7 @@ import math
 import sqlite3
 import time
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -22,7 +23,7 @@ from garmin_coach.context import builder, fmt, render
 from garmin_coach.mcp import tools as tools_mod
 from garmin_coach.mcp.tools import CoachService
 from garmin_coach.metrics import body as bm
-from garmin_coach.settings import BODY_LOG_FILE, Paths, Settings
+from garmin_coach.settings import BODY_LOG_FILE, BodySettings, Paths, Settings, load_settings
 
 TODAY = date(2026, 10, 28)  # FakeClock's local day
 # Tokens of the brief's body section with every line present. ~90 without notes (the cap was 150 until phase 7.4b);
@@ -122,8 +123,8 @@ def test_composition_uses_morning_weigh_ins_only_and_needs_eight_in_each_window(
     assert s["composition"]["fat_pct"] == {"recent": 15.0, "previous": 17.0}
     assert s["composition"]["fat_mass_kg"] == {"recent": 10.5, "previous": 12.15}  # from the percentage
     assert s["composition"]["fat_free_mass_kg"] == {"recent": 59.5, "previous": 59.35}
-    ch = s["change"]  # 28-day mean down by 1.5 kg: split into fat and lean
-    assert ch["weight_kg"] == -1.5 and ch["fat_share"] == round(-1.65 / -1.5, 2) and ch["lean_share"] == -0.1
+    # fat −1.65 kg, fat-free +0.15 kg: a loss of 1.5 kg with the lean mass up, so no shares, the two changes instead
+    assert s["change"] == {"weight_kg": -1.5, "fat_kg": -1.65, "lean_kg": 0.15}
     # Evening weigh-ins never count for composition, and 7 morning values are not enough.
     evening = [replace_time(r, "19:00") for r in previous]
     assert "composition" not in (bm.summarize(recent + evening, TODAY) or {})
@@ -175,10 +176,84 @@ def test_lean_share_flag() -> None:
     def rows(fat_recent: float) -> list[BodyRow]:
         return _comp_rows(TODAY, 8, 70.0, fat_recent) + _comp_rows(TODAY - timedelta(days=28), 8, 71.5, 15.5)
 
-    assert "massa magra" in _flags(rows(15.9))  # fat mass 11.08 -> 11.13: the whole loss is lean
+    # fat mass 11.08 -> 11.13 (+0.05), fat-free 60.42 -> 58.87 (−1.55): the weight went down with the fat up, so
+    # the whole loss and more is lean, said in kilos and words, never as a share above 100 %
+    s = bm.summarize(rows(15.9), TODAY)
+    assert s is not None and s["change"] == {"weight_kg": -1.5, "fat_kg": 0.05, "lean_kg": -1.55}
+    assert ("Calo di peso di 1.5 kg in 28 giorni (pesate del mattino): massa magra -1.6 kg, massa grassa +0.1 kg "
+            "secondo la bilancia, quindi tutto di massa magra (da confermare: la bioimpedenza risente "
+            "dell'idratazione)") in _flags(rows(15.9))
     assert "massa magra" not in _flags(rows(14.5))  # fat mass 11.08 -> 10.15: mostly fat
-    # fat mass up while the weight goes down: a "share" above the whole loss is said in words, not as "103%"
-    assert "tutto di massa magra e con la massa grassa in aumento" in _flags(rows(15.9))
+
+
+def _split_rows(prev: tuple[float, float], recent: tuple[float, float]) -> list[BodyRow]:
+    """Eight morning weigh-ins with a fat mass in each 28-day window: (weight, fat mass) before and now."""
+    return ([_row(TODAY - timedelta(days=3 * i), recent[0], fat_mass_kg=recent[1]) for i in range(8)]
+            + [_row(TODAY - timedelta(days=28 + 3 * i), prev[0], fat_mass_kg=prev[1]) for i in range(8)])
+
+
+@pytest.mark.parametrize(("prev", "recent", "change", "flag"), [
+    # a loss of 1.0 kg exactly (SHARE_MIN_CHANGE_KG), 40 % of it lean (LEAN_SHARE_FLAG): both edges raise it
+    ((71.0, 12.0), (70.0, 11.4), {"weight_kg": -1.0, "fat_kg": -0.6, "lean_kg": -0.4, "fat_share": 0.6,
+                                   "lean_share": 0.4}, "Calo di peso di 1.0 kg in 28 giorni (pesate del mattino), 40% "
+                                                       "massa magra secondo la bilancia"),
+    ((71.0, 12.0), (70.0, 11.39), {"weight_kg": -1.0, "fat_kg": -0.61, "lean_kg": -0.39, "fat_share": 0.61,
+                                    "lean_share": 0.39}, None),  # 39 % lean
+    ((71.0, 12.0), (70.01, 11.4), None, None),  # 0.99 kg: no split at all
+    ((70.0, 12.0), (71.0, 12.6), {"weight_kg": 1.0, "fat_kg": 0.6, "lean_kg": 0.4, "fat_share": 0.6,
+                                  "lean_share": 0.4}, None),  # a gain is never this flag
+    # the reviewer's case: fat −0.67 kg, lean +0.87 kg is a gain of 0.2 kg of these weigh-ins, not a loss to split
+    ((70.0, 12.0), (70.2, 11.33), None, None),
+    # weight down, fat down more than the weight, lean up: no shares, and nothing to warn about
+    ((71.2, 13.0), (70.0, 11.1), {"weight_kg": -1.2, "fat_kg": -1.9, "lean_kg": 0.7}, None),
+])
+def test_change_is_one_split_of_the_same_weigh_ins(prev: tuple[float, float], recent: tuple[float, float],
+                                                   change: dict[str, float] | None, flag: str | None) -> None:
+    s = bm.summarize(_split_rows(prev, recent), TODAY, include_flags=True)
+    assert s is not None and s.get("change") == change
+    if change and "fat_share" in change:
+        assert 0 <= change["fat_share"] <= 1 and round(change["fat_share"] + change["lean_share"], 2) == 1
+    lean = [f for f in s["flags"] if f.startswith("Calo di peso")]
+    assert (flag is None and not lean) or (len(lean) == 1 and flag in lean[0]), lean
+
+
+def test_change_ignores_weigh_ins_without_composition(paths: Paths, settings: Settings, conn: sqlite3.Connection,
+                                                      clock: FakeClock) -> None:
+    """The reviewer's reproduction: evening readings (no composition) made the 28-day mean of every weigh-in fall by
+    1.0 kg while the morning composition said fat −0.67 kg, lean +0.87 kg; the flag then read "tutto di massa magra e
+    con la massa grassa in aumento". The change now comes from the composition windows only."""
+    rows = _split_rows((70.0, 12.0), (70.2, 11.33))
+    rows += [_row(TODAY - timedelta(days=3 * i + 1), 68.9, "19:00") for i in range(8)]  # no morning those days
+    rows += [_row(TODAY - timedelta(days=28 + 3 * i + 1), 71.3, "19:00") for i in range(8)]
+    s = bm.summarize(rows, TODAY, include_flags=True)
+    assert s is not None and s["mean28_kg"] == 69.55  # every accepted weigh-in: 1.1 kg under the 28 days before
+    assert "change" not in s and not any("massa" in f for f in s["flags"])
+    _write_log(paths, rows)
+    _, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False,
+                                       names=("daily-brief", "last-28d"))
+    assert "massa grassa 12.0 → 11.3 kg; massa magra 58.0 → 58.9 kg" in texts["last-28d"]
+    assert "massa magra 58.0 → 58.9 kg" in texts["daily-brief"]
+    assert "Il peso medio di queste pesate" not in texts["last-28d"]
+
+
+def test_the_28_day_pack_words_the_change_from_its_signs(paths: Paths, settings: Settings,
+                                                          conn: sqlite3.Connection, clock: FakeClock) -> None:
+    def line(prev: tuple[float, float], recent: tuple[float, float]) -> str:
+        _write_log(paths, _split_rows(prev, recent))
+        _, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False, names=("last-28d",))
+        return texts["last-28d"]
+
+    assert ("Il peso medio di queste pesate è sceso di 1.0 kg: 60% massa grassa, 40% massa magra (stima della "
+            "bilancia).") in line((71.0, 12.0), (70.0, 11.4))
+    assert ("Il peso medio di queste pesate è sceso di 1.2 kg: massa grassa -1.9 kg, massa magra +0.7 kg (stima "
+            "della bilancia).") in line((71.2, 13.0), (70.0, 11.1))
+    assert ("Il peso medio di queste pesate è salito di 1.0 kg: 60% massa grassa, 40% massa magra (stima della "
+            "bilancia).") in line((70.0, 12.0), (71.0, 12.6))
+    text = line((71.5, 11.08), (70.0, 11.13))
+    sentence = text.split("Il peso medio")[1].splitlines()[0]
+    assert "massa grassa +0.1 kg, massa magra -1.6 kg" in sentence and "%" not in sentence
+    # one decimal for every composition number, whatever is stored (60.08 was printed as is beside 59.9)
+    assert "massa grassa 11.1 → 11.1 kg; massa magra 60.4 → 58.9 kg" in text
 
 
 def test_excluded_readings_flag() -> None:
@@ -260,18 +335,21 @@ def test_brief_with_the_body_log(full, paths: Paths, settings: Settings, clock: 
     pack, texts = render.build_and_render(full, paths, settings, clock=clock, write=False,
                                           names=("daily-brief", "last-28d", "athlete"))
     daily = texts["daily-brief"]
-    assert "## Peso e composizione (registro pesate)" in daily
+    assert "## Peso e composizione (registro delle pesate)" in daily
     assert "Ultima pesata 28/10 19:30: 70.9 kg." in daily  # today: no "giorni fa"; the evening one is the newest
     # The trend lags a steady loss of 0.03 kg/day by 0.03 × (1 − α)/α ≈ 0.195 kg, α = 1 − e^(−1/7): 69.85 + 0.195.
-    assert "Tendenza 70.0 kg · media 7 g 69.9 · 28 g 70.2 · pendenza -0.21 kg/settimana (-0.3%) · 3.50 W/kg." in daily
+    # stored 70.05 and 70.25: shown 70.1 and 70.3, as the dashboard shows them (fmt.half_up), not 70.0 and 70.2
+    # (%.1f on the binary value)
+    assert bm.summarize(_real_looking_log(), TODAY)["mean28_kg"] == 70.25  # type: ignore[index]
+    assert "Tendenza 70.1 kg · media 7 g 69.9 · 28 g 70.3 · pendenza -0.21 kg/settimana (-0.3%) · 3.50 W/kg." in daily
     assert "Composizione (pesate del mattino, 28 g contro i 28 precedenti): grasso 16.2 → 15.7%" in daily
     assert daily.index("## Recupero") < daily.index("## Peso e composizione") < daily.index("## Attività")
     assert pack.body and pack.body["source"] == "body-log" and pack.body["weigh_ins"] == 66
     section = daily[daily.index("## Peso e composizione"):daily.index("## Attività")]
     assert fmt.approx_tokens(section) <= BODY_SECTION_CAP
-    assert "| Pesate | Peso medio | Grasso % | Muscoli kg |" in texts["last-28d"]
+    assert "| Giorni | Peso medio | Grasso % | Muscoli kg |" in texts["last-28d"]
     assert "massa grassa" in texts["last-28d"] and "**Peso:**" not in texts["last-28d"]
-    assert "70.0 kg (tendenza al 28/10, registro pesate)" in texts["athlete"]
+    assert "70.1 kg (tendenza al 28/10, registro delle pesate)" in texts["athlete"]
 
 
 def test_brief_shows_the_fat_mass_when_the_scale_gives_no_percentage(paths: Paths, settings: Settings,
@@ -306,7 +384,7 @@ def test_garmin_weigh_ins_never_ask_for_a_note(paths: Paths, settings: Settings,
         conn.execute("INSERT INTO weight (ts_gmt, date, weight_g, source) VALUES (?, ?, ?, 'weight.all')",
                      (gmt, day.isoformat(), kg * 1000))
     rows, source = body.weigh_ins(conn, Inputs(), None, TODAY)
-    assert source == "garmin" and len(rows) == 6 and rows[-1].time == "07:00"
+    assert source == "garmin" and len(rows) == 6 and (rows[-1].time or "")[:5] == "07:00"  # with or without seconds
     assert bm.summarize(rows, TODAY, own_log=True)["unexplained"]["pct"] == 1.7  # the same rows in a log would ask
     pack, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False, names=("daily-brief",))
     assert pack.body and pack.body["source"] == "garmin" and "unexplained" not in pack.body
@@ -401,7 +479,8 @@ def test_the_accessor_gives_garmin_times_in_local_time(conn: sqlite3.Connection)
     _garmin(conn, ("2026-10-21", 70.3))
     rows, _ = body.weigh_ins(conn, Inputs())
     local = datetime(2026, 10, 21, 6, 0, tzinfo=UTC).astimezone()
-    assert rows[0].time == (local.strftime("%H:%M") if local.date() == date(2026, 10, 21) else None)
+    shown = rows[0].time[:5] if rows[0].time else None  # HH:MM, or HH:MM:SS where the source has the seconds
+    assert shown == (local.strftime("%H:%M") if local.date() == date(2026, 10, 21) else None)
 
 
 def test_a_log_without_a_valid_row_does_not_hide_garmin_and_its_problems_are_reported(
@@ -520,3 +599,185 @@ def test_body_section_stays_within_its_cap_with_the_longest_note(full, paths: Pa
     assert "senza nota" in section and "Nota: «" + "n" * 120 + "»." in section and "Composizione" in section
     assert "pendenza" in section and "W/kg" in section
     assert fmt.approx_tokens(section) <= BODY_SECTION_CAP
+
+
+# -- the independent review of the body log: one rounding rule, settings, edges ---------------------------------------
+def test_one_rounding_rule_for_body_numbers() -> None:
+    """Half away from zero on the shortest decimal form, as the page's toLocaleString: %.1f rounds the binary value."""
+    assert (f"{70.05:.1f}", f"{70.25:.1f}") == ("70.0", "70.2")  # what the brief printed
+    assert [fmt.dec(v) for v in (70.05, 70.25, 70.15, -1.45, 72)] == ["70.1", "70.3", "70.2", "-1.5", "72.0"]
+    assert fmt.dec(1.45, 1, True) == "+1.5" and fmt.dec(-0.04, 1, True) == "0.0" and fmt.dec(0.0, 2, True) == "0.00"
+    assert fmt.dec(None) == "–" and fmt.dec(0.285 * 100, 0) == "28"  # 28.499999999999996 as Python holds it
+
+
+@pytest.mark.parametrize(("kg", "shown"), [(70.05, "70.1"), (70.25, "70.3")])
+def test_a_tie_is_shown_alike_in_the_brief_and_the_athlete_pack(kg: float, shown: str, paths: Paths,
+                                                                 settings: Settings, conn: sqlite3.Connection,
+                                                                 clock: FakeClock) -> None:
+    _write_log(paths, _days([kg] * 3))
+    pack, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False,
+                                          names=("daily-brief", "athlete"))
+    assert pack.body and pack.body["trend_kg"] == kg and pack.body["mean7_kg"] == kg
+    assert f"Tendenza {shown} kg · media 7 g {shown}." in texts["daily-brief"]
+    assert f"{shown} kg (tendenza al 28/10, registro delle pesate)" in texts["athlete"]
+
+
+def test_weekly_means_count_accepted_days_and_morning_fat_only() -> None:
+    monday = TODAY - timedelta(days=TODAY.weekday())  # 26/10: the current week has three days
+    rows = [_row(monday - timedelta(days=i), 70.0, fat_pct=16.0, muscle_mass_kg=55.0) for i in range(1, 8)]
+    rows += [_row(monday, 70.0, fat_pct=15.0, muscle_mass_kg=54.0),
+             _row(monday + timedelta(days=1), 70.1, "19:00", fat_pct=20.0, muscle_mass_kg=60.0),  # evening only
+             _row(TODAY, 78.0, fat_pct=10.0)]  # somebody else: excluded
+    weeks = bm.summarize(rows, TODAY)["weeks"]  # type: ignore[index]
+    assert weeks[0] == {"start": monday.isoformat(), "n": 2, "weight_kg": 70.1,  # 70.05, by the display rule
+                        "fat_pct": 15.0, "muscle_mass_kg": 54.0}
+    assert weeks[1] == {"start": (monday - timedelta(days=7)).isoformat(), "n": 7, "weight_kg": 70.0,
+                        "fat_pct": 16.0, "muscle_mass_kg": 55.0}
+    assert [w["n"] for w in weeks[2:]] == [0, 0] and weeks[2]["weight_kg"] is None
+
+
+def test_summarize_ignores_rows_after_its_day() -> None:
+    yesterday = TODAY - timedelta(days=1)
+    s = bm.summarize(_days([70.0, 71.0, 75.0]), yesterday)
+    assert s is not None and s["weigh_ins"] == 2 and s["last"]["date"] == yesterday.isoformat()
+    assert s["days_since_last"] == 0 and "mean7_kg" not in s  # two values: 75.0 of today is not one of them
+    assert bm.summarize(_days([70.0]), yesterday) is None
+
+
+def _sec(r: BodyRow, t: str) -> BodyRow:
+    """A row with seconds in its time, built directly: make_row may not accept them yet."""
+    return replace(r, time=t)
+
+
+def test_morning_window_edges_and_times_with_seconds() -> None:
+    d = TODAY
+    one = [_row(d, 70.0, "12:00")]
+    assert bm.representative(one)[0].morning  # both ends of the window are included
+    assert bm.representative([_row(d, 70.0, "03:00")])[0].morning
+    assert bm.representative([_sec(one[0], "12:00:00")])[0].morning
+    assert not bm.representative([_sec(one[0], "12:00:30")])[0].morning  # past 12:00, to the second
+    assert not bm.representative([_sec(one[0], "02:59:59")])[0].morning
+    # two morning readings: the earliest; seconds order them too, and HH:MM mixes with HH:MM:SS
+    two = [_row(d, 71.0, "08:00"), _row(d, 70.0, "07:00")]
+    assert bm.representative(two)[0].kg == 70.0
+    mixed = [_sec(_row(d, 71.0), "07:00:30"), _row(d, 70.5, "07:01"), _sec(_row(d, 70.0), "07:00:10")]
+    rep = bm.representative(mixed)[0]
+    assert rep.kg == 70.0 and rep.row.time == "07:00:10" and rep.morning  # shown as stored
+    evening = [_sec(_row(d, 71.0), "19:30:05"), _sec(_row(d, 70.0), "18:00:59")]
+    assert bm.representative(evening)[0].kg == 70.0 and not bm.representative(evening)[0].morning
+    s = bm.summarize(_days([70.0] * 5, end=TODAY - timedelta(days=1)) + [_sec(_row(TODAY, 70.9), "07:05:42")], TODAY,
+                     own_log=True)
+    assert s is not None and s["unexplained"]["time"] == "07:05:42" and s["last"]["time"] == "07:05:42"
+
+
+def test_outlier_guard_needs_three_reference_weights() -> None:
+    assert bm.screen(_rep(_days([70.0, 70.0, 75.0])))[1] == []  # 2 previous days, 7 % away: no guard
+    assert [d.kg for d in bm.screen(_rep(_days([70.0, 70.0, 70.0, 75.0])))[1]] == [75.0]
+
+
+def test_excluded_readings_are_reported_for_fourteen_days() -> None:
+    def flags_with_outlier(days_ago: int) -> str:
+        day = TODAY - timedelta(days=days_ago)
+        return _flags(_days([70.0] * 4, end=day - timedelta(days=1)) + [_row(day, 78.0)] + [_row(TODAY, 70.0)])
+
+    assert "1 pesata esclusa" in flags_with_outlier(13)
+    assert "esclus" not in flags_with_outlier(14)
+
+
+def test_mean28_needs_eight_values() -> None:
+    sparse = [_row(TODAY - timedelta(days=3 * i), 70.0) for i in range(8)]
+    assert bm.summarize(sparse, TODAY)["mean28_kg"] == 70.0  # type: ignore[index]
+    assert "mean28_kg" not in (bm.summarize(sparse[:7], TODAY) or {})
+
+
+@pytest.mark.parametrize(("pct", "flag"), [
+    (-1.0, "calo rapido"), (-0.99, "calo veloce"), (-0.75, "calo veloce"), (-0.74, None), (0.49, None),
+    (0.5, "in aumento")])
+def test_slope_flag_thresholds_at_their_edges(pct: float, flag: str | None) -> None:
+    text = " | ".join(bm.flags({"slope_pct_week": pct, "slope_kg_week": round(pct * 0.7, 2)}, [], TODAY))
+    for name in ("calo rapido", "calo veloce", "in aumento"):
+        assert (name in text) == (name == flag), text
+
+
+def test_old_weigh_in_flag_at_its_edge() -> None:
+    def s(age: int) -> dict[str, Any]:
+        return {"trend_date": (TODAY - timedelta(days=age)).isoformat(), "days_since_last": age}
+
+    assert bm.old_weigh_in_flag(s(10), TODAY) is None and bm.old_weigh_in_flag(s(11), TODAY)
+
+
+def _usual_log(spike_day: int, spike_kg: float, today_kg: float, n_window: int) -> list[BodyRow]:
+    """Mornings at 70.0: seven reference days before the window, a spike ``spike_day`` days ago, ``n_window`` quiet
+    days from 27 days ago, three quiet days before today, and today's weigh-in."""
+    rows = [_row(TODAY - timedelta(days=35 - i), 70.0) for i in range(7)]  # 35..29 days ago
+    rows.append(_row(TODAY - timedelta(days=spike_day), spike_kg))
+    rows += [_row(TODAY - timedelta(days=27 - i), 70.0) for i in range(n_window) if 27 - i != spike_day]
+    rows += [_row(TODAY - timedelta(days=d), 70.0) for d in (3, 2, 1)] + [_row(TODAY, today_kg)]
+    return sorted(rows, key=lambda r: r.date)
+
+
+def test_usual_deviations_come_from_the_28_days_before_today() -> None:
+    """Seven usual deviations inside the window (under NOTE_USUAL_MIN: the fixed 1.2 % applies) and one spike of
+    +2.86 % exactly 28 days ago, which is not inside: counted, it would make 8 values and raise the limit to 1.89 %."""
+    rows = _usual_log(28, 72.0, 71.05, 6)  # today +1.5 %
+    s = bm.summarize(rows, TODAY, own_log=True)
+    assert s is not None and s["unexplained"]["pct"] == 1.5
+
+
+def test_unusual_means_twice_the_usual_spread() -> None:
+    """Nine usual deviations (one of +2.8 %, eight of 0): standard deviation 0.88, so the limit is 1.76 %."""
+    def asked(today_kg: float) -> Any:
+        s = bm.summarize(_usual_log(24, 71.96, today_kg, 8), TODAY, own_log=True)
+        return (s or {}).get("unexplained")
+
+    assert asked(71.26)["pct"] == 1.8 and asked(71.19) is None  # +1.8 % and +1.7 %
+
+
+def test_athlete_yaml_weight_is_shown_alike_and_not_before_its_date(paths: Paths, settings: Settings,
+                                                                    conn: sqlite3.Connection,
+                                                                    clock: FakeClock) -> None:
+    (paths.config_dir / "athlete.yaml").write_text("weight_kg: 70\nweight_date: 2026-09-09\n", encoding="utf-8")
+    pack, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False,
+                                          names=("daily-brief", "athlete", "last-28d"))
+    assert "70.0 kg al 09/09; nessuna pesata registrata." in texts["daily-brief"]
+    assert "70.0 kg (inserito a mano in athlete.yaml, 09/09)" in texts["athlete"]
+    assert "**Peso:** 70.0 kg (inserito a mano in athlete.yaml, 09/09)." in texts["last-28d"]
+    # a brief dated before weight_date: that weight was not known that day
+    past = builder.build(conn, load_inputs(paths, date(2026, 9, 1)),
+                         clock=FakeClock(datetime(2026, 9, 1, 10, tzinfo=UTC)))
+    assert past.body is None and past.athlete["weight"] is None
+    on_the_day = builder.build(conn, load_inputs(paths, date(2026, 9, 9)),
+                               clock=FakeClock(datetime(2026, 9, 9, 10, tzinfo=UTC)))
+    assert on_the_day.body and on_the_day.body["days_since_last"] == 0
+
+
+def test_invalid_body_settings_fall_back_to_the_defaults_and_are_reported(paths: Paths, conn: sqlite3.Connection,
+                                                                          clock: FakeClock) -> None:
+    bad = {"morning_window": ["03:00"], "outlier_pct": -1, "backups": 0, "max_entries_per_call": 2.5}
+    bs = BodySettings.model_validate(bad)
+    assert (bs.morning_window, bs.outlier_pct, bs.backups, bs.max_entries_per_call) == (
+        ["03:00", "12:00"], 3.0, 20, 200)
+    assert [p.split(" non valido")[0] for p in bs.problems] == [
+        "settings.yaml: body.morning_window", "settings.yaml: body.outlier_pct", "settings.yaml: body.backups",
+        "settings.yaml: body.max_entries_per_call"]
+    assert bs.problems[0] == ("settings.yaml: body.morning_window non valido (['03:00']): serve due orari HH:MM tra "
+                              'virgolette, il primo prima del secondo, es. ["03:00", "12:00"]; uso 03:00–12:00')
+    for window in (["7am", "11am"], ["12:00", "03:00"], ["03:00", "24:00"], "03:00-12:00", [180, 720]):
+        assert BodySettings.model_validate({"morning_window": window}).problems, window
+    good = BodySettings.model_validate({"morning_window": ["05:30", "10:00"], "outlier_pct": 2, "backups": 1,
+                                        "max_entries_per_call": 1})
+    assert good.problems == [] and good.morning_window == ["05:30", "10:00"] and good.outlier_pct == 2
+    assert BodySettings().problems == [] and "problems" not in BodySettings().model_dump()
+    # from the file: no traceback in a brief or a dashboard build, one readable problem in each
+    (paths.config_dir / "settings.yaml").write_text('body:\n  morning_window: ["7am", "11am"]\n  outlier_pct: -1\n',
+                                                    encoding="utf-8")
+    settings = load_settings(paths)
+    assert settings.body.morning_window == ["03:00", "12:00"] and len(settings.body.problems) == 2
+    _write_log(paths, _days([70.0] * 5))
+    _, texts = render.build_and_render(conn, paths, settings, clock=clock, write=False, names=("daily-brief",))
+    assert "settings.yaml: body.morning_window non valido (['7am', '11am'])" in texts["daily-brief"]
+    assert "Tendenza 70.0 kg" in texts["daily-brief"]
+    from garmin_coach.dashboard import build as dashboard
+
+    assert any("body.outlier_pct non valido (-1)" in p for p in dashboard.payload(conn, paths, settings,
+                                                                                  clock=clock)["problems"])

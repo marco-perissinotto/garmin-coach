@@ -48,6 +48,7 @@ def env() -> Environment:
                            lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined,
                            autoescape=False)  # noqa: S701 - Markdown for an LLM, not HTML
         _env.filters["ddmm"] = fmt.ddmm
+        _env.filters["dec"] = fmt.dec  # body numbers: one rounding rule with the dashboard (fmt.half_up)
     return _env
 
 

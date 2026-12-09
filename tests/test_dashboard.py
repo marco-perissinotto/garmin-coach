@@ -206,7 +206,7 @@ def test_body_block_from_the_log(full, paths: Paths, settings: Settings, clock: 
     _write_log(paths, rows)
     d = build.payload(full, paths, settings, clock=clock)
     b = d["body"]
-    assert (b["source"], b["source_label"], b["ftp"], b["ftp_date"]) == ("body-log", "registro pesate", 245, None)
+    assert (b["source"], b["source_label"], b["ftp"], b["ftp_date"]) == ("body-log", "registro delle pesate", 245, None)
     assert b["summary"]["weigh_ins"] == 66 and "flags" not in b["summary"]
     assert "weight" not in d["health"]  # the card replaced the line that quoted athlete.yaml
 
@@ -283,7 +283,7 @@ def _body(summary: dict[str, Any] | None = None, *, w_per_kg: tuple[float | None
     cols = [{"key": k, "label": label, "date": (TODAY - timedelta(days=ago)).isoformat()}
             for k, label, ago in data.BODY_COLUMNS]
     kg = [None if w is None else round(245 / w, 2) for w in w_per_kg]
-    b = {"source": "body-log", "source_label": "registro pesate", "ftp": 245, "ftp_date": None,
+    b = {"source": "body-log", "source_label": "registro delle pesate", "ftp": 245, "ftp_date": None,
          "summary": {"weigh_ins": 60, "last": {"date": TODAY.isoformat(), "weight_kg": 70.0}, "days_since_last": 0,
                      "trend_kg": 70.0, "trend_date": TODAY.isoformat(), **(summary or {})},
          "n": {"weight_28": 20, "weight_90": 61, "fat_recent": 19, "fat_previous": 21},
@@ -483,21 +483,42 @@ def test_weight_finding_thresholds_at_their_edges_and_the_numbers_shown() -> Non
     assert _peso(_body(comp((10.6, 11.1), (59.1, 59.5)))) == {}  # −0.4
     # the rule reads the one-decimal numbers it shows: 15.04 and 15.56 are 15,0 and 15,6, and the difference is theirs
     t = _peso(_body(comp((15.04, 15.56), (59.5, 59.5))))[title]["text"]
-    assert "15,0 kg" in t and "contro 15,6" in t and "(−0,6 kg)" in t and "(+0,0)" in t
-    # 8.75 and 9.25 are half a kilo apart but read "8,8 contro 9,2": not a finding that would show (−0,4 kg)
-    assert _peso(_body(comp((8.75, 9.25), (59.5, 59.5)))) == {}
+    assert "15,0 kg" in t and "contro 15,6" in t and "(−0,6 kg)" in t and "(0,0)" in t
+    # 8.75 and 9.25 read "8,8 contro 9,3", rounded half up as the page rounds them: half a kilo, and the sentence says
+    # so; 8.85 and 9.25 read "8,9 contro 9,3": under the threshold
+    t = _peso(_body(comp((8.75, 9.25), (59.5, 59.5))))[title]["text"]
+    assert "8,8 kg" in t and "contro 9,3" in t and "(−0,5 kg)" in t
+    assert _peso(_body(comp((8.85, 9.25), (59.5, 59.5)))) == {}
     t = _peso(_body(comp((15.04, 15.56), (59.46, 59.54))))[title]["text"]  # −0.08: 59,5 against 59,5
-    assert "massa magra 59,5 kg (+0,0)" in t and "−0,0)" not in t
+    assert "massa magra 59,5 kg (0,0)" in t and "−0,0)" not in t
 
 
 def test_weight_finding_lean_share_above_the_whole_loss() -> None:
-    it = _peso(_body({"change": {"weight_kg": -1.5, "fat_share": -0.67, "lean_share": 1.67}}))[
-        "Nel calo di peso c'è massa magra"]
-    assert "il calo è tutto di massa magra, mentre la massa grassa è salita" in it["text"] and "167" not in it["text"]
-    flags = body_metrics.flags({"change": {"weight_kg": -1.5, "fat_share": -0.67, "lean_share": 1.67}}, [], TODAY)
-    assert len(flags) == 1 and "tutto di massa magra" in flags[0] and "167" not in flags[0]
-    flags = body_metrics.flags({"change": {"weight_kg": -1.5, "fat_share": 0.55, "lean_share": 0.45}}, [], TODAY)
-    assert "45% massa magra" in flags[0]
+    """Weight down with the fat mass up: no share (it would be above 100 %), the two changes in kilos."""
+    fat_up = {"weight_kg": -1.2, "fat_kg": 0.35, "lean_kg": -1.55}
+    it = _peso(_body({"change": fat_up}))["Nel calo di peso c'è massa magra"]
+    assert ("La media di 28 giorni delle pesate del mattino è scesa di 1,2 kg rispetto ai 28 prima: secondo la "
+            "bilancia massa magra −1,6 kg e massa grassa +0,4 kg, quindi il calo è tutto di massa magra (da "
+            "confermare: la bioimpedenza risente dell'idratazione). Su 19 e 21 pesate del mattino.") == it["text"]
+    flags = body_metrics.flags({"change": fat_up}, [], TODAY)
+    assert flags == ["Calo di peso di 1.2 kg in 28 giorni (pesate del mattino): massa magra -1.6 kg, massa grassa "
+                     "+0.4 kg secondo la bilancia, quindi tutto di massa magra (da confermare: la bioimpedenza "
+                     "risente dell'idratazione)"]
+    flags = body_metrics.flags({"change": {"weight_kg": -1.5, "fat_kg": -0.83, "lean_kg": -0.67, "fat_share": 0.55,
+                                           "lean_share": 0.45}}, [], TODAY)
+    assert flags == ["Calo di peso di 1.5 kg in 28 giorni (pesate del mattino), 45% massa magra secondo la bilancia "
+                     "(da confermare: la bioimpedenza risente dell'idratazione)"]
+    # weight down, fat down by more, lean up: nothing to warn about, and no share either
+    fat_down = {"weight_kg": -1.2, "fat_kg": -1.9, "lean_kg": 0.7}
+    assert _peso(_body({"change": fat_down})) == {} and body_metrics.flags({"change": fat_down}, [], TODAY) == []
+
+
+def test_a_lean_warning_and_a_fat_loss_strength_never_together() -> None:
+    """The page could say both "Nel calo di peso c'è massa magra" and "Meno massa grassa, massa magra stabile"."""
+    both = {"change": {"weight_kg": -1.5, "fat_kg": -0.83, "lean_kg": -0.67, "fat_share": 0.55, "lean_share": 0.45},
+            "composition": {"fat_mass_kg": {"recent": 10.5, "previous": 11.1},
+                            "fat_free_mass_kg": {"recent": 59.5, "previous": 59.3}}}
+    assert set(_peso(_body(both))) == {"Nel calo di peso c'è massa magra"}
 
 
 def test_weight_finding_old_weigh_in_on_race_day_and_without_a_card() -> None:
@@ -561,7 +582,7 @@ def test_page_runs_and_draws_the_weight_card(full, paths: Paths, settings: Setti
     rows.append(_row(TODAY - timedelta(days=3), 78.0, "07:10", fat_pct=15.6, muscle_mass_kg=55.2))  # somebody else
     _write_log(paths, rows)
     out = _run_page(build.render(build.payload(full, paths, settings, clock=clock)), tmp_path)
-    assert "Fonte: registro pesate" in out["body"] and "Esclusa dalle medie" in out["body"]
+    assert "Fonte: registro delle pesate · 66 pesate." in out["body"] and "Esclusa dalle medie" in out["body"]
     assert "Grasso corporeo" in out["body"] and "Massa muscolare" in out["body"] and "Confronto nel tempo" in out["body"]
     assert "78,0 kg" in out["body"] and "esclusa" in out["body"]  # the table view and the line about the reading
     # the excluded 78 kg does not stretch the axis over the athlete's own 69.9-71.5 kg: it sits on the plot's edge
@@ -668,3 +689,58 @@ def test_page_shows_the_notes_of_the_weigh_ins(full, paths: Paths, settings: Set
     _write_log(paths, [*[_row(TODAY - timedelta(days=i), 72.0) for i in range(1, 6)], _row(TODAY, 71.1, "07:05")])
     out = _run_page(build.render(build.payload(full, paths, settings, clock=clock)), tmp_path)
     assert "0,90 kg sotto le ultime pesate del mattino (−1,2%, mediana 72,00 kg)" in out["body"]
+
+
+# -- the independent review of the body log ---------------------------------------------------------------------------
+def test_italian_numbers_round_half_up_like_the_page() -> None:
+    """n_it shares the packs' rule (fmt.half_up) and the page's nf: 70.05 is 70,1 everywhere, not 70,0."""
+    assert [insights.n_it(v, 1) for v in (70.05, 70.25, -1.45)] == ["70,1", "70,3", "−1,5"]
+    assert insights.n_it(1.45, 1, True) == "+1,5" and insights.n_it(-0.04, 1, True) == "0,0"
+    assert insights.n_it(0.0, 0, True) == "0" and insights.pct_it(-0.4) == "0%"
+
+
+def test_weight_sentence_shows_a_tie_as_the_card_does() -> None:
+    up = (3.5, 3.47, 3.4, None)
+    tab = _body(w_per_kg=up)["table"]
+    tab["rows"][0]["values"] = [70.05, 70.6, 72.25, None]
+    it = _peso(_body(w_per_kg=up, table=tab))["Più watt per chilo"]
+    assert "la tendenza del peso è passata da 72,3 a 70,1 kg" in it["text"]
+
+
+@pytest.mark.parametrize(("now", "raised"), [(3.57, True), (3.56, False), (4.08, True), (4.07, False)])
+def test_weight_finding_watts_per_kilo_at_its_threshold(now: float, raised: bool) -> None:
+    then = 3.5 if now < 4 else 4.0  # +2.0 % (W_PER_KG_GAIN_PCT) or +1.7 % / +1.75 %
+    assert ("Più watt per chilo" in _peso(_body(w_per_kg=(now, now, then, None)))) is raised
+
+
+@pytest.mark.parametrize(("days", "raised"), [(56, True), (57, False)])
+def test_weight_finding_old_weigh_in_at_its_event_edge(days: int, raised: bool) -> None:
+    old = {"trend_date": (TODAY - timedelta(days=12)).isoformat(), "days_since_last": 12}
+    target = {"name": "Test Half", "days": days, "phase": "picco", "sport": "running"}
+    assert ("Pesata vecchia a ridosso della gara" in _peso(_body(old), target=target)) is raised
+
+
+@pytest.mark.parametrize(("kg", "shown"), [(70.05, "70,1"), (70.25, "70,3")])
+def test_card_shows_a_tie_as_the_brief_and_the_sentences(kg: float, shown: str, paths: Paths, settings: Settings,  # type: ignore[no-untyped-def]
+                                                         conn, clock: FakeClock, tmp_path: Path) -> None:
+    _write_log(paths, [_row(TODAY - timedelta(days=i), kg) for i in range(3)])
+    d = build.payload(conn, paths, settings, clock=clock)
+    s = d["body"]["summary"]
+    assert s["trend_kg"] == s["mean7_kg"] == kg and insights.n_it(kg, 1) == shown
+    s["slope_kg_week"], s["slope_pct_week"] = -0.05, 1.45  # sgn rounds as nf: "+1,5", not toFixed's "+1,4"
+    out = _run_page(build.render(d), tmp_path)
+    assert f"Tendenza {shown} kg" in out["body"] and f"Media 7 giorni {shown} kg" in out["body"]
+    assert "+1,5% del peso" in out["body"] and "−0,05 kg" in out["body"]
+    s["slope_pct_week"] = -1.45
+    assert "−1,5% del peso" in _run_page(build.render(d), tmp_path)["body"]
+
+
+def test_card_counts_one_weigh_in_in_the_singular(paths: Paths, settings: Settings, conn, clock: FakeClock,  # type: ignore[no-untyped-def]
+                                                  tmp_path: Path) -> None:
+    _write_log(paths, [_row(TODAY, 70.0)])
+    out = _run_page(build.render(build.payload(conn, paths, settings, clock=clock)), tmp_path)
+    assert "Fonte: registro delle pesate · 1 pesata. Tendenza e medie usano una pesata al giorno: la prima del " \
+           "mattino, se c'è." in out["body"]
+    _write_log(paths, [_row(TODAY, 70.0), _row(TODAY, 70.4, "19:00")])
+    out = _run_page(build.render(build.payload(conn, paths, settings, clock=clock)), tmp_path)
+    assert "· 2 pesate." in out["body"]

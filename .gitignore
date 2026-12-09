@@ -40,6 +40,8 @@ coaching-state.yaml
 # body log (docs/PLAN-BODY.md) and the conflict copies a sync client may leave next to it
 body-log*.csv
 !config/body-log.example.csv
+# Withings' own export (Settings > Download your data), imported with `garmin-coach body import weight.csv`
+weight.csv
 
 # --- Claude Code: personal settings stay local (.mcp.json and .claude/skills are versioned)
 .claude/settings.local.json

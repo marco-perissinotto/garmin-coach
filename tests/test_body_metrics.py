@@ -174,6 +174,8 @@ def test_lean_share_flag() -> None:
 
     assert "massa magra" in _flags(rows(15.9))  # fat mass 11.08 -> 11.13: the whole loss is lean
     assert "massa magra" not in _flags(rows(14.5))  # fat mass 11.08 -> 10.15: mostly fat
+    # fat mass up while the weight goes down: a "share" above the whole loss is said in words, not as "103%"
+    assert "tutto di massa magra e con la massa grassa in aumento" in _flags(rows(15.9))
 
 
 def test_excluded_readings_flag() -> None:

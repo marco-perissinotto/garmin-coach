@@ -138,7 +138,7 @@ Flags (appended to the brief's flags):
 | Fast loss | slope ≤ −0.75 % of body weight per week; ≤ −1 % with stronger wording (a fuelling risk in training) |
 | Gain | slope ≥ +0.5 % per week |
 | Fluid swing | the last representative weight (today or yesterday) differs by ≥ 1.5 % from the day before's, both morning weigh-ins (an afternoon reading followed by a morning one is a kilo apart as a matter of course) |
-| Lean share of a loss | 28-day mean down by ≥ 1.0 kg with ≥ 40 % of it fat-free mass ("da confermare") |
+| Lean share of a loss | 28-day mean down by ≥ 1.0 kg with ≥ 40 % of it fat-free mass ("da confermare"); above 100 % (the fat mass went up while the weight went down) the sentence says so in words instead of a percentage |
 | Excluded readings | outliers in the last 14 days, with their number |
 
 Problems of the file itself (unreadable rows, a broken header) are reported with the other personal files.

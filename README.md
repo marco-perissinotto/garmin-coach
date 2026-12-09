@@ -46,7 +46,7 @@ Tre idee alla base:
 | 4 | Secondo computer (Mac): profilo in una cartella condivisa, avviso di scadenza della chiave | fatta, prova sul Mac in corso |
 | 5a | File FIT: giri, ripetute, tempo nelle zone, dinamiche di corsa e pedalata, deriva cardiaca ([docs/FIT.md](docs/FIT.md)) | fatta, verifiche dal vivo in corso |
 | 6 | Dashboard locale: una pagina con forma, obiettivo, discipline, salute e cosa cambiare ([docs/DASHBOARD.md](docs/DASHBOARD.md)) | fatta |
-| 7 | Peso e composizione corporea: registro delle pesate in un file del profilo, metriche e pack, registrazione dalla chat ([docs/BODY.md](docs/BODY.md)) | fatta fino alla registrazione dalla chat; scheda nella dashboard ed export FIT da fare |
+| 7 | Peso e composizione corporea: registro delle pesate in un file del profilo, metriche e pack, registrazione dalla chat, scheda nella dashboard ([docs/BODY.md](docs/BODY.md)) | fatta, prova dal vivo sul Mac in corso; export FIT (facoltativo) da fare |
 | 5 | Opzionale: idratazione e SpO2 nei pack. Scartati: nutrizione, flusso per ChatGPT, tunnel per usare il coach dal browser (D-092) | da fare |
 
 Il piano completo è in [docs/PLAN.md](docs/PLAN.md); le decisioni prese durante l'implementazione, con le
@@ -215,8 +215,9 @@ Withings e non scrive su Garmin: il registro si riempie in uno di questi modi.
   un foglio di calcolo, e `garmin-coach body remove DATA [ORA]` toglie una pesata. Le pesate lontane più del 3% dalla
   mediana recente restano nel registro ma sono escluse dalle medie e segnalate nel brief.
 - **Dove si vede.** Nel brief del giorno (ultima pesata, tendenza, medie a 7 e 28 giorni, pendenza, W/kg, confronto
-  della composizione a 28 giorni dalle pesate del mattino), nel pack delle 4 settimane, nel profilo e in
-  `get_weight`. I dettagli sono in [docs/BODY.md](docs/BODY.md), le formule in [docs/METRICS.md](docs/METRICS.md).
+  della composizione a 28 giorni dalle pesate del mattino), nel pack delle 4 settimane, nel profilo, in
+  `get_weight` e nella scheda «Peso e composizione» della [dashboard](#la-dashboard). I dettagli sono in
+  [docs/BODY.md](docs/BODY.md), le formule in [docs/METRICS.md](docs/METRICS.md).
 
 ## Comandi
 
@@ -250,6 +251,13 @@ su cosa concentrarti verso la gara obiettivo, cosa tenere d'occhio, e qualche re
 Sotto ci sono i grafici: la forma verso la gara confrontata con le stagioni passate, carico e freschezza, ore e
 intensità per settimana, l'efficienza di corsa, bici e nuoto, HRV, FC a riposo e sonno, il piano concordato e le
 ultime attività.
+
+Se registri le pesate ([Peso e composizione](#peso-e-composizione)), in «Salute e recupero» c'è la scheda «Peso e
+composizione»: la pesata di ogni giorno con la linea di tendenza, le medie a 28 giorni di grasso e muscoli dalle pesate del
+mattino, e una tabella che confronta oggi con 28 giorni, 90 giorni e un anno fa (peso, composizione e watt per chilo
+calcolati con l'FTP di oggi). Tra le frasi compaiono anche quelle sul peso: un calo troppo rapido, un calo in cui se
+ne va massa magra, una pesata vecchia a ridosso della gara, più watt per chilo, meno grasso a massa magra stabile.
+Una pesata appena registrata compare quando la pagina viene rigenerata.
 
 - Dalla chat: `/coach dashboard` in Claude Code, oppure «aprimi la dashboard» in Claude Desktop. Il coach la
   rigenera, la apre e ne commenta i punti principali.

@@ -464,7 +464,26 @@ deleted log; on the Windows machine, after the folder synced, `/coach` quotes th
 §8, `docs/DASHBOARD.md`, tests in `tests/test_dashboard.py` (payload with and without body data, findings on
 synthetic payloads, the page script still passes `node --check`, no external resource).
 
-**Accept:** the dashboard shows the card with a real log and no card (and no error) without body data.
+**Done 2026-12-08**, except the live acceptance below, which is the owner's. As built (D-100, `docs/DASHBOARD.md`),
+where it differs from §8:
+- The payload's `body` block (`data.body_block`) holds the packs' own `summary` (`metrics/body.summarize`, so the
+  card and the brief cannot disagree), a `series` with one entry per day with a weigh-in (three years, like the
+  other charts), the four-date `table` and `n`, the counts behind the findings. `health.weight`, the line that
+  quoted `athlete.yaml`, is gone: with only that weight there is no card, and «I tuoi valori» has one line.
+- Watts per kilo use **today's FTP** in every column (`athlete.yaml` has no FTP history); the finding needs
+  `ftp_date` outside the 90 days and is silent while the fast-loss or the lean-share item is raised.
+- A column of the table is empty when no weigh-in was accepted in the 10 days before its date (the flag's limit); the composition rows
+  are the 28-day means of morning weigh-ins of METRICS.md (8 values at least), not single readings.
+- The weight pattern compares the morning after a hard day (and after a rest day) with the mean of the morning
+  weights of the week up to that day, at least 3 of them: a difference against the athlete's own week, like the HRV
+  one. Days before Garmin's history are not rest days.
+- `metrics/body.py` gained `trend_series` and `measure_means` (one pass each); `trend` and `composition` use them.
+- The page is not rebuilt by `log_weigh_ins`: a new weigh-in shows at the next `dashboard` / `open_dashboard` call
+  or after a sync that stored new data (`dashboard.auto_update`, once the page exists).
+- An independent review (another model, fresh context) found 13 points, all corrected before the commit: D-100 (h).
+
+**Accept (live, owner), still to do:** the dashboard shows the card with a real log and no card (and no error)
+without body data.
 
 ### Phase 7.5 — Optional: FIT export (§9), after Q4.
 

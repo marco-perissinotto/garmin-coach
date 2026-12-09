@@ -872,9 +872,10 @@ decisions:
 ### Phase 7 — Body log (weight and body composition)
 The owner's weigh-ins come from a Withings scale whose free API is not available to this account, and the Personal
 API cannot write to Garmin. They are kept in `body-log.csv` in the profile folder, recorded from the chat or
-imported, and used by the packs, the tools and the dashboard. **In progress:** phases 7.0–7.3 done 2026-12-08
-(the log and its CLI, metrics and packs, `log_weigh_ins` and the coaching rules; reference in
-[BODY.md](BODY.md)); 7.4 (dashboard card) and 7.5 (optional FIT export) are open. Design and phases in
+imported, and used by the packs, the tools and the dashboard. **In progress:** phases 7.0–7.4 done 2026-12-08
+(the log and its CLI, metrics and packs, `log_weigh_ins` and the coaching rules, the dashboard card with its
+findings; reference in [BODY.md](BODY.md) and [DASHBOARD.md](DASHBOARD.md), D-094…D-100); the owner's live
+acceptance of 7.3 and 7.4 and 7.5 (optional FIT export) are open. Design and phases in
 [PLAN-BODY.md](PLAN-BODY.md), to be folded into BODY.md at the end.
 
 ---

@@ -95,6 +95,7 @@ figcaption .desc { color: var(--ink2); font-size: 13px; }
 .key-line { width: 14px; height: 2px; border-radius: 1px; display: inline-block; }
 .key-rect { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
 .key-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.key-ring { width: 9px; height: 9px; border-radius: 50%; display: inline-block; border: 1.5px solid; }
 .tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.12); min-width: 140px; z-index: 5; display: none; }
 .tip .h { color: var(--ink2); margin-bottom: 4px; }
 .tip .r { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
@@ -178,7 +179,8 @@ function sv(tag, attrs) {
   return e;
 }
 const nf = (v, nd = 0) => v == null || Number.isNaN(v) ? "–" : Number(v).toLocaleString("it-IT", { minimumFractionDigits: nd, maximumFractionDigits: nd });
-const sgn = (v, nd = 0) => v == null ? "–" : (v > 0 ? "+" : v < 0 ? "−" : "") + nf(Math.abs(v), nd);
+// the sign of the number as shown: −0.01 at one decimal is "0,0", not "−0,0"
+const sgn = (v, nd = 0) => { if (v == null) return "–"; const r = +Math.abs(v).toFixed(nd); return (r === 0 ? "" : v > 0 ? "+" : "−") + nf(r, nd); };
 const pctf = (v, nd = 0) => v == null ? "–" : nf(v * 100, nd) + "%";
 function hms(s) {
   if (!s) return "–";
@@ -259,7 +261,7 @@ function figure(title, desc, opts) {
 }
 function legend(fig, items) {
   fig._legend.replaceChildren(...items.map(([label, color, kind]) =>
-    el("span", null, el("i", { class: kind === "rect" ? "key-rect" : kind === "dot" ? "key-dot" : "key-line", style: `background:${color}` }), label)));
+    el("span", null, el("i", { class: kind === "rect" ? "key-rect" : kind === "dot" ? "key-dot" : kind === "ring" ? "key-ring" : "key-line", style: kind === "ring" ? `border-color:${color}` : `background:${color}` }), label)));
   fig._legend.hidden = items.length < 2;
 }
 function tableView(fig, head, rows) {
@@ -277,30 +279,37 @@ function mount(fig, draw) {
 }
 
 // -- line chart (dates or numbers on x) ---------------------------------------------------------------------------
-// series: {name, color, kind: line|points|band|area|diverge, values, lo, hi, width, fmt, emph, endLabel}
+// series: {name, color, kind: line|points|band|area|diverge, values, lo, hi, width, fmt, emph, endLabel, ring}
+// cfg.xDomain: [first, last] widens the x axis beyond the data (sparse series shown over the whole period);
+// series.offScale: the series does not stretch the y axis (a point beyond it is drawn on the edge; the tooltip has its value);
+// cfg.minSpan: the least y range shown (a flat series is not blown up into noise); cfg.yAuto: tick labels get the decimals the tick step needs
 function lineChart(fig, cfg) {
   const host = fig._body, W = Math.max(host.clientWidth, 260), H = cfg.height || 220;
   const m = { l: 40, r: cfg.endLabels ? 92 : 10, t: 10, b: 22 };
   const xs = cfg.x.map(v => cfg.numeric ? v : ms(v));
   const pw = W - m.l - m.r, ph = H - m.t - m.b;
   let lo = Infinity, hi = -Infinity;
-  for (const s of cfg.series) for (const arr of [s.values, s.lo, s.hi]) if (arr) for (const v of arr) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  for (const s of cfg.series) if (!s.offScale) for (const arr of [s.values, s.lo, s.hi]) if (arr) for (const v of arr) if (v != null) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
   if (cfg.zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0); }
   if (!isFinite(lo)) { host.replaceChildren(el("p", { class: "muted", text: "Nessun dato nel periodo scelto." })); return; }
+  if (cfg.minSpan && hi - lo < cfg.minSpan) { const mid = (lo + hi) / 2; lo = mid - cfg.minSpan / 2; hi = mid + cfg.minSpan / 2; }
   const padv = (hi - lo) * 0.08 || 1, dataLo = lo; lo -= padv; hi += padv;
   if (dataLo >= 0 && lo < 0) lo = 0;
   if (cfg.zero && lo > -padv) lo = Math.min(lo, 0);
   if (cfg.yMin != null) lo = Math.max(lo, cfg.yMin);
   const ticks = niceTicks(lo, hi, Math.max(4, Math.floor(ph / 40)));
   lo = ticks[0]; hi = ticks[ticks.length - 1];
-  const x0 = xs[0], x1 = xs[xs.length - 1] === x0 ? x0 + 1 : xs[xs.length - 1];
+  const tickNd = Math.max(0, -Math.floor(Math.log10(ticks[1] - ticks[0]) + 1e-6)), yFmt = cfg.yAuto ? v => nf(v, tickNd) : cfg.yFmt || nf;
+  let x0 = xs[0], x1 = xs[xs.length - 1];
+  if (cfg.xDomain) { const dom = cfg.xDomain.map(v => cfg.numeric ? v : ms(v)); x0 = Math.min(x0, dom[0]); x1 = Math.max(x1, dom[1]); }
+  if (x1 === x0) x1 = x0 + 1;
   const X = v => m.l + (v - x0) / (x1 - x0) * pw;
   const Y = v => cfg.invert ? m.t + (v - lo) / (hi - lo) * ph : m.t + (hi - v) / (hi - lo) * ph;
   const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": cfg.aria || "" });
   const g = sv("g", { class: "axis" });
   for (const t of ticks) {
     g.append(sv("line", { x1: m.l, x2: m.l + pw, y1: Y(t), y2: Y(t), style: `stroke:var(${t === 0 && cfg.zero ? "--axis" : "--grid"});stroke-width:1` }));
-    g.append(sv("text", { x: m.l - 6, y: Y(t) + 4, "text-anchor": "end", text: (cfg.yFmt || nf)(t) }));
+    g.append(sv("text", { x: m.l - 6, y: Y(t) + 4, "text-anchor": "end", text: yFmt(t) }));
   }
   const xt = cfg.numeric ? niceTicks(x0, x1, Math.max(2, Math.floor(pw / 80))).filter(v => v >= x0 && v <= x1).map(v => [v, (cfg.xFmt || nf)(v)]) : dateTicks(x0, x1, pw);
   for (const [t, label] of xt) g.append(sv("text", { x: X(t), y: H - 6, "text-anchor": "middle", text: label }));
@@ -320,7 +329,8 @@ function lineChart(fig, cfg) {
       svg.append(sv("path", { d: path(s.values, Y), style: `fill:none;stroke:${s.color};stroke-width:1.5;stroke-linejoin:round` }));
     } else if (s.kind === "points") {
       const gp = sv("g");
-      s.values.forEach((v, i) => { if (v != null) gp.append(sv("circle", { cx: X(xs[i]), cy: Y(v), r: 3.5, style: `fill:${s.color};opacity:${s.opacity || .45}` })); });
+      const cy = v => s.offScale ? Math.min(Math.max(Y(v), m.t), m.t + ph) : Y(v);  // a point off the scale sits on its edge
+      s.values.forEach((v, i) => { if (v != null) gp.append(sv("circle", { cx: X(xs[i]), cy: cy(v), r: 3.5, style: s.ring ? `fill:none;stroke:${s.color};stroke-width:1.5` : `fill:${s.color};opacity:${s.opacity || .45}` })); });
       svg.append(gp);
     } else if (s.kind === "diverge") {
       const zero = Y(0);
@@ -712,7 +722,11 @@ function fillGaps(vals) { const out = vals.slice(); let last = null; for (let i 
     el("tbody", null, H.metrics.map(x => el("tr", null, el("td", { text: x.label }), el("td", { class: "r", text: `${nf(x.now, x.decimals)}${x.unit ? " " + x.unit : ""}` }), el("td", { class: "r", text: nf(x.base, x.decimals) }),
       el("td", { class: "r", text: sgn(x.delta, x.decimals || (Math.abs(x.delta) >= 10 ? 0 : 1)) }),
       el("td", null, el("span", { class: "status" }, el("i", { class: "dot " + x.status }), label[x.status]))))))));
-  if (H.weight) tcard.append(el("p", { class: "muted", style: "margin-top:8px", text: `Peso: ${nf(H.weight.kg, 1)} kg (${dmy(H.weight.date)}).` }));
+  const B = D.body, hasLog = !!(B && B.series && B.series.dates && B.series.dates.length);
+  if (B && !hasLog) {  // a single hand-written weight, or weigh-ins older than the page's three years: one line, no card
+    const l = (B.summary || {}).last || {};
+    if (l.weight_kg != null) tcard.append(el("p", { class: "muted", style: "margin-top:8px", text: `Peso: ${nf(l.weight_kg, 1)} kg (${[l.date ? dmy(l.date) : null, B.source_label].filter(Boolean).join(", ")}).${B.source === "athlete.yaml" ? "" : " Nessuna pesata negli ultimi tre anni."} Con «registra la pesata» nella chat del coach qui compaiono tendenza e composizione.` }));
+  }
   const fh = figure("HRV notturna", "Media della notte e intervallo normale di Garmin (fascia grigia)");
   legend(fh, [["Media 7 notti", "var(--accent)"], ["Singola notte", "var(--accent)", "dot"], ["Intervallo normale", "var(--axis)", "rect"]]);
   mount(fh, () => { const d = sliceDaily(["hrv", "hrv_lo", "hrv_hi"]); const m7 = roll(d.hrv, 7, 4);
@@ -741,7 +755,75 @@ function fillGaps(vals) { const out = vals.slice(); let last = null; for (let i 
         el("span", { class: "sub", text: names[i] }), el("div", { class: "meter" }, el("i", { style: `width:${(v / mx * 100).toFixed(1)}%;background:${v === Math.min(...wd) ? "var(--accent)" : "var(--deemph)"}` })), el("span", { class: "num", text: nf(v, 1) + " h" })))));
   }
   sec.append(el("div", { style: "margin-top:16px" }, sc));
+  if (hasLog) sec.append(el("div", { style: "margin-top:16px" }, bodyCard(B)));
 })();
+
+// weight and body composition (docs/BODY.md): the weigh-ins of one source, which the card names
+function bodyCard(B) {
+  const T = B.series, s = B.summary || {}, last = s.last || {}, kg = v => nf(v, 1) + " kg";
+  const card = el("div", { class: "card", id: "body" }, el("h3", { text: "Peso e composizione" }),
+    el("p", { class: "muted", text: `Fonte: ${B.source_label}${s.weigh_ins ? ` · ${nf(s.weigh_ins)} pesate` : ""}. Tendenza e medie usano una pesata al giorno, la prima del mattino.` }));
+  // watts per kilo as the table's «Oggi» has them: empty when the trend is too old to be today's weight
+  const C0 = B.table || {}, wkgRow = (C0.rows || []).find(r => r.key === "w_per_kg"), nowCol = (C0.columns || []).findIndex(c => c.key === "now");
+  const wkgNow = wkgRow && nowCol >= 0 ? wkgRow.values[nowCol] : null;
+  const ago = s.days_since_last == null ? null : s.days_since_last === 0 ? "oggi" : s.days_since_last === 1 ? "ieri" : `${s.days_since_last} giorni fa`;
+  card.append(kv([
+    last.weight_kg == null ? null : ["Ultima pesata", kg(last.weight_kg), [last.date ? dmy(last.date) + (last.time ? " " + last.time : "") : null, ago].filter(Boolean).join(" · ")],
+    s.trend_kg == null ? null : ["Tendenza", kg(s.trend_kg), s.trend_date ? `al ${dmy(s.trend_date)}` : null],
+    s.mean7_kg == null ? null : ["Media 7 giorni", kg(s.mean7_kg)],
+    s.mean28_kg == null ? null : ["Media 28 giorni", kg(s.mean28_kg)],
+    s.slope_kg_week == null ? null : ["Variazione a settimana", sgn(s.slope_kg_week, 2) + " kg", `${s.slope_pct_week == null ? "" : sgn(s.slope_pct_week, 1) + "% del peso · "}ultimi 28 giorni`],
+    wkgNow == null ? null : ["Watt per chilo", nf(wkgNow, 2) + " W/kg", B.ftp ? `con l'FTP di ${B.ftp} W` : null]]));
+  // the three charts share the x axis: from the start of the period (or of the log) to today, so an old last weigh-in shows as a gap
+  const domain = () => { const start = rangeStart(); return [T.dates[0] > start ? T.dates[0] : start, D.today]; };
+  const trend = fillGaps(T.trend);  // the trend does not move on an excluded day
+  const has = key => (T[key] || []).some(v => v != null), tall = has("fat_pct_28") && has("muscle_kg_28");  // two small charts beside it
+  const fw = figure("Peso", "Ogni punto è la pesata del giorno; la tendenza smorza le oscillazioni da un giorno all'altro");
+  mount(fw, () => {
+    const bar = document.querySelector(".controls");  // the sticky bar: «vedi i dati» must land below it
+    card.style.scrollMarginTop = ((bar ? bar.offsetHeight : 0) + 12) + "px";
+    const start = rangeStart(); let i = T.dates.findIndex(d => d >= start); if (i < 0) i = T.dates.length;
+    const x = T.dates.slice(i), w = T.weight.slice(i), ex = (T.excluded || []).slice(i), tr = trend.slice(i), anyEx = ex.some(Boolean);
+    legend(fw, [["Tendenza", "var(--accent)"], ["Pesata del giorno", "var(--accent)", "dot"], ...(anyEx ? [["Esclusa dalle medie", "var(--ink2)", "ring"]] : [])]);
+    lineChart(fw, { x, xDomain: domain(), series: [
+      { name: "Pesata del giorno", kind: "points", color: "var(--accent)", values: w.map((v, k) => ex[k] ? null : v), opacity: x.length > 60 ? .3 : .85 },
+      // offScale: somebody else's 55 or 78 kg must not squash the athlete's own kilo and a half into a sliver
+      ...(anyEx ? [{ name: "Esclusa dalle medie", kind: "points", ring: true, offScale: true, color: "var(--ink2)", values: w.map((v, k) => ex[k] ? v : null) }] : []),
+      { name: "Tendenza", color: "var(--accent)", values: tr, width: x.length > 60 ? 2.5 : 2 }], yAuto: true, minSpan: 2, tipFmt: kg, height: tall ? 300 : 220, aria: "Peso e tendenza" });
+    tableView(fw, ["Giorno", "Peso", "Tendenza", ""], () => x.map((d, k) => [dmy(d), kg(w[k]), tr[k] == null ? "–" : kg(tr[k]), ex[k] ? "esclusa" : ""]).reverse());
+  });
+  const meanFig = (title, desc, key, name, fmt, minSpan) => {
+    const fig = figure(title, desc);
+    mount(fig, () => {
+      const start = rangeStart(), x = [], v = [];
+      T.dates.forEach((d, k) => { if (d >= start && T[key][k] != null) { x.push(d); v.push(T[key][k]); } });
+      lineChart(fig, { x, xDomain: domain(), series: [{ name, color: "var(--accent)", values: v, kind: v.length < 2 ? "points" : null, opacity: .9 }], yAuto: true, minSpan, tipFmt: fmt, height: 150, aria: title });
+      tableView(fig, ["Giorno", name], () => x.map((d, k) => [dmy(d), fmt(v[k])]).reverse());
+    });
+    return fig;
+  };
+  const comp = [has("fat_pct_28") ? meanFig("Grasso corporeo", "Percentuale di grasso: media di 28 giorni, solo pesate del mattino", "fat_pct_28", "Grasso (media 28 giorni)", v => nf(v, 1) + "%", 2) : null,
+    has("muscle_kg_28") ? meanFig("Massa muscolare", "Chili di muscolo: media di 28 giorni, solo pesate del mattino", "muscle_kg_28", "Muscoli (media 28 giorni)", v => nf(v, 1) + " kg", 1) : null].filter(Boolean);
+  let table = null;
+  const C = B.table;
+  if (C && C.rows && C.rows.length) {
+    const cell = (r, v) => v == null ? "–" : nf(v, r.decimals || 0) + (!r.unit ? "" : r.unit === "%" ? "%" : " " + r.unit);
+    table = el("div", null, el("h3", { text: "Confronto nel tempo" }), el("div", { class: "tbl-wrap" }, el("table", null,
+      el("thead", null, el("tr", null, el("th", { text: "" }), C.columns.map(c => el("th", { class: "r" }, el("div", { text: c.label }), c.date ? el("div", { class: "muted", style: "font-weight:400", text: dmy(c.date) }) : null)))),
+      el("tbody", null, C.rows.map(r => el("tr", null, el("td", { text: r.label }), C.columns.map((_, k) => el("td", { class: "r", style: "white-space:nowrap", text: cell(r, r.values[k]) }))))))));
+    if (C.rows.some(r => r.key === "w_per_kg")) table.append(el("p", { class: "muted", style: "margin-top:8px", text: `I watt per chilo usano l'FTP di oggi${B.ftp ? ` (${B.ftp} W)` : ""} in ogni colonna: mostrano solo l'effetto del peso.` }));
+  }
+  if (comp.length) {
+    card.append(el("div", { class: "grid g2" }, el("div", { style: "min-width:0" }, fw), el("div", { style: "min-width:0" }, comp)));
+    card.append(el("p", { class: "muted", style: "margin-top:8px", text: "La bioimpedenza risente dell'idratazione e dell'ora: contano le medie, non la singola lettura." }));
+    if (table) card.append(el("div", { style: "margin-top:14px" }, table));
+  } else card.append(el("div", { class: "grid g2" }, el("div", { style: "min-width:0" }, fw), table ? el("div", { style: "min-width:0" }, table) : null));
+  if ((s.excluded || []).length) {
+    const n = s.excluded.length;
+    card.append(el("p", { class: "muted", style: "margin-top:8px", text: `${n === 1 ? "1 pesata esclusa" : n + " pesate escluse"} dalle medie negli ultimi 14 giorni perché troppo lontan${n === 1 ? "a" : "e"} dalle altre (${s.excluded.map(e => `${dm(e.date)}: ${kg(e.weight_kg)}`).join(", ")}): un'altra persona sulla bilancia o una lettura sbagliata?` }));
+  }
+  return card;
+}
 
 // plan + events
 (function planSection() {

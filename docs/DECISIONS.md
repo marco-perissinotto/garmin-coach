@@ -498,3 +498,27 @@ everywhere, the newest row as recorded: `last_weigh_in` here, `body.last` in the
 status. The trends use something else, the accepted morning representative of each day, so the "old weigh-in" flag
 is raised on the last accepted day. (e) The answer is a plain dict, not `_reply`: found in review, a missing Garmin
 key added `error` to a write that had succeeded.
+
+**D-100 Dashboard weight card: watts per kilo at today's FTP, and what its findings leave out.** PLAN-BODY §8 asked
+for watts per kilo now, 28 days, 90 days and a year ago, and for a "strong" finding when it rose by 2 % over 90 days
+"with FTP unchanged or higher". `athlete.yaml` holds one FTP and the date it was set, no history, so the FTP of a
+past date is unknown. (a) Every column of the table divides **today's** FTP by that day's trend weight: the row shows
+what the change in weight alone did to W/kg, and the card says so. (b) The finding is raised only when `ftp_date` is
+empty or not inside the 90 days: an FTP set inside the window says nothing about the FTP before it, so "unchanged or
+higher" cannot be checked; an FTP without a date is taken as unchanged, which is an assumption. (c) No praise
+during a loss the page warns about, which would pull the other way: the W/kg strength is not raised while the "fast
+loss" or the "lean share" watch item is, and "less fat, lean mass stable" is not raised while "fast loss" is. (d) A
+column's weight is the trend as of that day and is empty when no weigh-in was accepted in the 10 days before it
+(`BODY_TREND_MAX_AGE_DAYS`, set to the flag's `OLD_WEIGH_IN_DAYS`): a trend that old is not that day's weight, so
+with a stale log "today" is empty too while the card still shows the last weigh-in and the trend with its date. One
+limit for both, found in review: with 14 days here and 10 there, the page praised a W/kg it called out of date. (e) Of the brief's
+weight flags only fast loss, lean share of a loss and the old weigh-in (the latter only for the body log and with
+the target event within 8 weeks, as planned) are findings; gain, fluid swing and excluded readings stay data on the
+card. (f) The page is not rebuilt by a weigh-in (`log_weigh_ins` writes a profile file and touches nothing else): it
+shows at the next `dashboard` / `open_dashboard` call, or after a sync that stored new data when
+`dashboard.auto_update` is on and the page exists. (g) A strength in weight is never the summary's "punto forte",
+like health and consistency. (h) From the independent review of 2026-12-08: a rest day of the weight pattern needs a
+`metrics_daily` row (a log longer than Garmin's history made every earlier day a rest day); the pattern's sentence
+explains a difference only when there is one (0.2 kg between hard and rest days); an excluded reading does not
+stretch the weight chart's axis; a lean share above 100 % of a loss (fat up, weight down) is said in words, in the
+brief's flag too; `tests/dom_stub.js` runs the page's script, which `node --check` never did.

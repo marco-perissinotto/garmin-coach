@@ -87,17 +87,25 @@ def screen(days: Sequence[DayWeight], outlier_pct: float = OUTLIER_PCT) -> tuple
     return accepted, excluded
 
 
-def trend(days: Sequence[DayWeight], tau: float = TREND_TAU_DAYS) -> float | None:
-    """Gap-aware exponential smoothing: trend += (w − trend) × (1 − e^(−Δdays/τ)), started at the first weight."""
-    t: float | None = None
+def trend_series(days: Sequence[DayWeight], tau: float = TREND_TAU_DAYS) -> list[float]:
+    """Gap-aware exponential smoothing: trend += (w − trend) × (1 − e^(−Δdays/τ)), started at the first weight.
+    The (unrounded) trend after each day of ``days``, for the dashboard's line."""
+    out: list[float] = []
     prev: date | None = None
     for d in days:
-        if t is None or prev is None:
+        if prev is None:
             t = d.kg
         else:
-            t += (d.kg - t) * (1 - math.exp(-(d.date - prev).days / tau))
+            t = out[-1] + (d.kg - out[-1]) * (1 - math.exp(-(d.date - prev).days / tau))
+        out.append(t)
         prev = d.date
-    return None if t is None else round(t, 2)
+    return out
+
+
+def trend(days: Sequence[DayWeight], tau: float = TREND_TAU_DAYS) -> float | None:
+    """The trend after the last day (``trend_series``)."""
+    series = trend_series(days, tau)
+    return round(series[-1], 2) if series else None
 
 
 def _window(days: Sequence[DayWeight], end: date, n_days: int, offset: int = 0) -> list[DayWeight]:
@@ -135,16 +143,28 @@ def _measure(row: BodyRow, name: str) -> float | None:
     return None if v is None else float(v)
 
 
+def measure_means(days: Sequence[DayWeight], at: Sequence[date], name: str) -> list[float | None]:
+    """For each day of ``at`` (ascending), the mean of one composition measure over the morning weigh-ins of the 28
+    days ending that day; None with fewer than 8 values. One pass over ``days`` (oldest first)."""
+    nd = 1 if name.endswith("_pct") else 2
+    vals = [(d.date, v) for d in days if d.morning and (v := _measure(d.row, name)) is not None]
+    out: list[float | None] = []
+    lo = hi = 0
+    for day in at:
+        while hi < len(vals) and vals[hi][0] <= day:
+            hi += 1
+        while lo < hi and vals[lo][0] <= day - timedelta(days=COMP_DAYS):
+            lo += 1
+        out.append(_mean([v for _, v in vals[lo:hi]], COMP_MIN_N, nd))
+    return out
+
+
 def composition(days: Sequence[DayWeight], end: date) -> dict[str, dict[str, float]]:
     """28-day means of each composition measure from morning weigh-ins only, against the previous 28 days; a
     measure with fewer than 8 values in either window is left out."""
     out: dict[str, dict[str, float]] = {}
-    recent = [d for d in _window(days, end, COMP_DAYS) if d.morning]
-    previous = [d for d in _window(days, end, COMP_DAYS, COMP_DAYS) if d.morning]
     for name in COMPOSITION:
-        nd = 1 if name.endswith("_pct") else 2
-        a = _mean([v for d in recent if (v := _measure(d.row, name)) is not None], COMP_MIN_N, nd)
-        b = _mean([v for d in previous if (v := _measure(d.row, name)) is not None], COMP_MIN_N, nd)
+        b, a = measure_means(days, (end - timedelta(days=COMP_DAYS), end), name)
         if a is not None and b is not None:
             out[name] = {"recent": a, "previous": b}
     return out
@@ -236,7 +256,10 @@ def flags(s: dict[str, Any], accepted: Sequence[DayWeight], as_of: date,
                          "variazione di liquidi (sudorazione, carboidrati, sale), non di massa")
     ch = s.get("change")
     if ch and ch["weight_kg"] <= -SHARE_MIN_CHANGE_KG and ch["lean_share"] >= LEAN_SHARE_FLAG:
-        f.append(f"Calo di peso di {-ch['weight_kg']:.1f} kg in 28 giorni, {ch['lean_share'] * 100:.0f}% massa magra "
+        # above 1 the fat mass went up while the weight went down: "167 %" of a loss is not a share
+        share = (f"{ch['lean_share'] * 100:.0f}% massa magra" if ch["lean_share"] <= 1 else
+                 "tutto di massa magra e con la massa grassa in aumento")
+        f.append(f"Calo di peso di {-ch['weight_kg']:.1f} kg in 28 giorni, {share} "
                  "secondo la bilancia (da confermare: la bioimpedenza risente dell'idratazione)")
     if s.get("excluded"):
         n = len(s["excluded"])

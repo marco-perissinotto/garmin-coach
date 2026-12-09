@@ -67,6 +67,7 @@ in `athlete.yaml`. The source is always named.
 | Brief flags | old last weigh-in (log only), fast loss, gain, fluid swing, lean share of a loss, excluded readings |
 | 28-day pack | weekly means of the last 4 weeks (weight, fat %, muscle mass), trend and slope, composition comparison |
 | Athlete pack | the trend weight, its date and source, in the profile line |
+| Dashboard, card «Peso e composizione» in «Salute e recupero» | the weight of each day (one representative weigh-in a day) with the trend line, the 28-day means of fat % and muscle mass, a table of today / 28 days / 90 days / a year ago (weight, composition, W/kg at today's FTP), and findings: fast loss, lean share of a loss, an old weigh-in near the target event, more W/kg, less fat with the lean mass stable; and a «Lo sapevi?» pattern, the weight the morning after a hard day (docs/DASHBOARD.md). The page shows a new weigh-in when it is next rebuilt (`dashboard`, `open_dashboard`, or a sync that stores new data when `dashboard.auto_update` is on and the page exists) |
 | `get_daily_brief` | the same `body` block as JSON |
 | `get_weight(start, end)` | the rows with every measure, `source`, and a `summary` as of `end`. With the log as source it makes no Garmin call |
 | `get_sync_status`, `status --json`, `doctor` | rows, first and last date, days since the last weigh-in, problems |
